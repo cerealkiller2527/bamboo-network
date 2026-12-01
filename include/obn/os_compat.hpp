@@ -72,6 +72,14 @@ constexpr socket_t kInvalidSocket = static_cast<socket_t>(-1);
 // threads is safe.
 void winsock_init_once();
 
+// Neutralise SIGPIPE when the host left it at SIG_DFL (no-op on Windows
+// and whenever the application installed its own handler). A write to a
+// socket whose peer is gone raises SIGPIPE, whose default disposition
+// kills the whole process -- here, the slicer that loaded us. Used by the
+// TLS dial and the mosquitto MQTT client, both of which write to sockets
+// that can vanish under them.
+void ignore_sigpipe_if_default();
+
 // True if `s` refers to a real, currently-open socket. Use to test the
 // result of socket()/accept(): on POSIX `s >= 0`, on Windows `s !=
 // INVALID_SOCKET`.

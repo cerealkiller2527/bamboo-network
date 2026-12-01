@@ -26,6 +26,7 @@
 #include "obn/log.hpp"
 #include "obn/lan_tls.hpp"
 #include "obn/lan_tls_env.hpp"
+#include "obn/os_compat.hpp"
 
 extern "C" int mosquitto_tls_verify_hostname_set(struct mosquitto* mosq, const char* hostname);
 
@@ -46,6 +47,9 @@ void global_init()
 {
     std::call_once(g_init_once, []() {
         ::mosquitto_lib_init();
+        // mosquitto writes to sockets that can be reset under us (broker
+        // or printer gone): SIGPIPE at SIG_DFL would kill the host process.
+        obn::os::ignore_sigpipe_if_default();
         std::atexit(&final_cleanup);
     });
 }
