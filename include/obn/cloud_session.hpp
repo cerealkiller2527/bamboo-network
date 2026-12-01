@@ -20,6 +20,8 @@
 // Agent::queue_on_main_ where needed.
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -30,7 +32,9 @@
 namespace obn {
 namespace mqtt { class Client; }
 
-class CloudSession {
+// Always held by shared_ptr (Agent::connect_cloud, tests): a start() worker
+// thread keeps the session alive across a stop() that races it.
+class CloudSession : public std::enable_shared_from_this<CloudSession> {
 public:
     // Studio expects the same three callback shapes the LAN path uses.
     // on_connected() follows the BBL::ConnectStatus contract (Ok=0,
@@ -57,15 +61,20 @@ public:
                    std::string access_token,
                    std::string ca_file = {});
 
-    // Kick off the connection. Returns BAMBU_NETWORK_* code reflecting
-    // mosquitto_connect_async; later connection success/failure is
-    // reported through the ConnectedCb.
+    // Kick off the connection. Returns immediately: validation failures
+    // (no credentials, worker spawn failure) are reported in the return
+    // code, while the broker connect itself (blocking hostname resolution
+    // + TCP/TLS) runs on a worker thread so Studio's UI thread is not
+    // stalled (issue #35). Later connection success/failure is reported
+    // through the ConnectedCb. Repeated calls while started reuse the
+    // existing session.
     int start(ConnectedCb on_connected,
               MessageCb   on_message,
               SubscribeFailedCb on_subscribe_failed = {});
 
-    // Tear the session down. Blocks until the network thread has
-    // stopped. Safe to call repeatedly.
+    // Tear the session down. Blocks until the network thread has stopped
+    // and until an in-flight start() worker has finished its mosquitto
+    // calls (bounded by one hostname resolution). Safe to call repeatedly.
     void stop();
 
     // Add / remove device subscriptions. Works whether or not we're
@@ -86,9 +95,10 @@ public:
     // subscribed to yet would answer into a topic nobody listens on).
     std::vector<std::string> active_devices() const;
 
-    // True once start() has handed the client to mosquitto_loop_start.
-    // Distinct from is_connected(): after a transport drop the loop keeps
-    // running and reconnects in the background while this stays true.
+    // True once start() has latched the session (its connect worker may
+    // still be resolving/connecting). Distinct from is_connected(): after
+    // a transport drop the loop keeps running and reconnects in the
+    // background while this stays true.
     bool is_started() const { return started_.load(std::memory_order_acquire); }
 
 private:
@@ -118,6 +128,18 @@ private:
 
     std::atomic<bool> connected_{false};
     std::atomic<bool> started_{false};
+    // Incremented on every successful start() latch. A start() worker from
+    // an earlier session (stop() then start() again while the old worker
+    // was still resolving DNS) compares its captured value here and backs
+    // off instead of publishing a stale client over the new one.
+    std::atomic<std::uint64_t> start_epoch_{0};
+
+    // start() workers between entry and their final mosquitto call;
+    // guarded by mu_. stop() waits for 0 so it never disconnects a client
+    // a worker still owns, and never returns while a callback armed on a
+    // running loop could still fire.
+    int                       connect_workers_ = 0;
+    std::condition_variable   connect_cv_;
 };
 
 } // namespace obn

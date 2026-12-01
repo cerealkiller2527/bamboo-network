@@ -10,9 +10,11 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <random>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 namespace obn {
@@ -88,6 +90,9 @@ int CloudSession::start(ConnectedCb on_connected,
         // more than once. Re-use the existing client.
         return BAMBU_NETWORK_SUCCESS;
     }
+    // New session epoch: a worker still finishing an earlier session now
+    // knows it is stale (see start_epoch_ in the header).
+    ++start_epoch_;
 
     std::string user_id;
     std::string token;
@@ -215,19 +220,69 @@ int CloudSession::start(ConnectedCb on_connected,
              cfg.host.c_str(), cfg.port, user_id.c_str(), token.size(),
              verify ? 1 : 0);
 
-    // Published before connect(): the CONNACK callback subscribes via client_.
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        client_ = client;
-    }
-    int rc = client->connect(cfg);
-    if (rc != MOSQ_ERR_SUCCESS) {
-        OBN_ERROR("cloud mqtt connect_async rc=%d (%s)",
-                  rc, mqtt::Client::err_str(rc));
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            client_.reset();
-        }
+    // mosquitto_connect_async resolves the broker hostname synchronously in
+    // the calling thread (getaddrinfo): on a slow link that blocks for
+    // seconds, and Studio calls connect_server() from the UI thread at
+    // startup (issue #35). Hand the whole connect to a worker and return
+    // now; connection progress still arrives through the ConnectedCb.
+    // started_ was latched above, so a repeated connect_server() or the
+    // 1 Hz refresh tick cannot stack a second worker for this session.
+    const std::uint64_t epoch = start_epoch_.load(std::memory_order_relaxed);
+    try {
+        auto self = shared_from_this();
+        std::thread([self, client, cfg, epoch] {
+            // Counts this worker in connect_workers_ for stop()'s wait;
+            // runs on every exit path, including the early bail below.
+            struct Guard {
+                CloudSession* s;
+                ~Guard() {
+                    std::lock_guard<std::mutex> lk(s->mu_);
+                    if (--s->connect_workers_ == 0) s->connect_cv_.notify_all();
+                }
+            } guard{self.get()};
+            {
+                std::lock_guard<std::mutex> lk(self->mu_);
+                ++self->connect_workers_;
+                // stop() already ran, or a later start() took the epoch
+                // over: nothing published, nothing to tear down.
+                if (!self->started_.load(std::memory_order_acquire) ||
+                    self->start_epoch_.load(std::memory_order_acquire) != epoch)
+                    return;
+                // Published before connect(): the CONNACK callback subscribes
+                // via client_.
+                self->client_ = client;
+            }
+            const int rc = client->connect(cfg);
+            bool stale;
+            {
+                std::lock_guard<std::mutex> lk(self->mu_);
+                stale = !self->started_.load(std::memory_order_acquire) ||
+                        self->start_epoch_.load(std::memory_order_acquire) != epoch;
+                if (stale && self->client_ == client) self->client_.reset();
+            }
+            if (rc != MOSQ_ERR_SUCCESS) {
+                OBN_ERROR("cloud mqtt connect_async rc=%d (%s)",
+                          rc, mqtt::Client::err_str(rc));
+                {
+                    std::lock_guard<std::mutex> lk(self->mu_);
+                    if (self->client_ == client) self->client_.reset();
+                }
+                // Only clear the latch if no newer start() owns it.
+                if (self->start_epoch_.load(std::memory_order_acquire) == epoch)
+                    self->started_.store(false, std::memory_order_release);
+                return;
+            }
+            if (stale) {
+                // stop() ran while we were connecting: tear down what we
+                // just started so a dead session does not stay online.
+                client->disconnect();
+            }
+        }).detach();
+    } catch (const std::exception& e) {
+        // std::system_error from thread creation, or bad_weak_ptr if the
+        // session is not shared_ptr-managed. Either way no worker exists.
+        OBN_WARN("cloud mqtt: connect worker spawn failed (%s); session idle",
+                 e.what());
         started_.store(false, std::memory_order_release);
         return BAMBU_NETWORK_ERR_CONNECT_FAILED;
     }
@@ -239,7 +294,13 @@ void CloudSession::stop()
     if (!started_.exchange(false, std::memory_order_acq_rel)) return;
     std::shared_ptr<mqtt::Client> client;
     {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::unique_lock<std::mutex> lk(mu_);
+        // A connect worker may still be inside mosquitto_connect_async
+        // (blocking DNS). Wait for it: it either leaves a client behind for
+        // the disconnect below or tears its own connection down, and a
+        // callback armed on a running loop must not fire after we return
+        // (the handlers hold raw pointers into the caller's world).
+        connect_cv_.wait(lk, [this] { return connect_workers_ == 0; });
         client = std::move(client_);
     }
     // Joins the loop thread, so mu_ must not be held: its callbacks take it.

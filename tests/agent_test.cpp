@@ -1,14 +1,20 @@
 // Tests for agent.cpp — covers SSDP bind-detect lookup, firmware JSON
 // rendering, and synthetic subtask id minting.
-// All tests run entirely in-process with no network connections.
+// All tests run in-process with no external network connections (the
+// CloudSession test dials a closed loopback port).
 
 #include "obn/agent.hpp"
 #include "obn/bambu_networking.hpp"
+#include "obn/cloud_session.hpp"
+#include "obn/config.hpp"
 #include "obn/json_lite.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -637,6 +643,59 @@ static void test_cloud_subscribe_failure_callback_follows_registration()
 }
 
 // ---------------------------------------------------------------------------
+// CloudSession start/stop (issue #35)
+// ---------------------------------------------------------------------------
+
+// start() must return while the broker connect (blocking hostname
+// resolution + TCP) is still in flight: Studio calls connect_server()
+// from the UI thread at startup, and a synchronous connect froze the
+// window for seconds on a slow link. Host/port point at a closed
+// loopback port, so no packet leaves the machine. This loads the
+// process-wide config, so it runs after every other test.
+static void test_cloud_session_start_returns_while_connect_in_flight()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "obn_cloud_session_test";
+    fs::create_directories(dir);
+    {
+        std::ofstream conf(dir / "obn.conf", std::ios::trunc);
+        conf << "cloud_global_mqtt_host = 127.0.0.1\n"
+                "cloud_mqtt_port = 1\n";
+    }
+    obn::config::load_or_create(dir.string());
+
+    auto s = std::make_shared<obn::CloudSession>();
+    s->configure("GLOBAL", "42", "fake-token");
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int  rc  = s->start(nullptr, nullptr);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    CHECK(rc == BAMBU_NETWORK_SUCCESS);
+    CHECK(elapsed_ms < 500); // would swallow DNS + TCP if start() blocked
+    CHECK(s->is_started());
+
+    // stop() during an in-flight connect must not hang or crash: it waits
+    // for the worker to finish its mosquitto calls, then tears down.
+    s->stop();
+    CHECK(!s->is_started());
+
+    // A fresh start after stop takes a new epoch and works.
+    CHECK(s->start(nullptr, nullptr) == BAMBU_NETWORK_SUCCESS);
+    CHECK(s->is_started());
+    s->stop();
+    CHECK(!s->is_started());
+
+    // Credential validation stays synchronous.
+    auto no_creds = std::make_shared<obn::CloudSession>();
+    no_creds->configure("GLOBAL", "42", "");
+    CHECK(no_creds->start(nullptr, nullptr) == BAMBU_NETWORK_ERR_INVALID_HANDLE);
+    CHECK(!no_creds->is_started());
+
+    fs::remove_all(dir);
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -678,6 +737,9 @@ int main()
     test_cloud_message_callback_registered_after_connect();
     test_cloud_message_callback_replaced_and_cleared();
     test_cloud_subscribe_failure_callback_follows_registration();
+
+    // CloudSession async connect (issue #35); last: replaces the config.
+    test_cloud_session_start_returns_while_connect_in_flight();
 
     if (fail_count) {
         std::fprintf(stderr, "%d test(s) failed\n", fail_count);
