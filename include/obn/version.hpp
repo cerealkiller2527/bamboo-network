@@ -1,3 +1,3 @@
 #pragma once
 
-#define OBN_PROJECT_VERSION "v2.5.17"
+#define OBN_PROJECT_VERSION "v0.2.72"
