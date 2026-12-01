@@ -1,4 +1,12 @@
-# Open Bamboo Networking
+# persano's Bamboo Network Plugin
+
+**Unofficial fork.** This repository is [persano](https://github.com/persano)'s fork of
+[ClusterM/open-bamboo-networking](https://github.com/ClusterM/open-bamboo-networking).
+It is not affiliated with, endorsed by, or supported by the upstream author, and it
+releases under its own version line (`v0.2.x`), not the upstream one. Every problem
+with this fork belongs on the plugin issue tracker,
+[persano/open-bambu-networking-plugin/issues](https://github.com/persano/open-bambu-networking-plugin/issues),
+not upstream.
 
 Open-source drop-in replacement for Bambu Studio's proprietary `bambu_networking`
 plugin.
