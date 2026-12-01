@@ -63,7 +63,7 @@ static int test_hydrate_and_no_clobber()
     const fs::path dir = make_temp_dir();
     {
         std::ofstream out(dir / "obn.env");
-        out << "# Open Bamboo Networking LAN TLS IPC (auto-generated)\n"
+        out << "# persano's Bamboo Network Plugin LAN TLS IPC (auto-generated)\n"
                "OBN_LAN_TLS_CA_FILE=/x/printer.cer\n"
                "OBN_LAN_TLS_IP_192_168_2_110=01P00C490800259\n"
                "OBN_LAN_TLS_PEER_192_168_2_110=C:\\certs\\01.pem\n"

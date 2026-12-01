@@ -278,7 +278,7 @@ void write_state_file_locked()
         OBN_WARN("lan_tls: cannot write %s", tmp.string().c_str());
         return;
     }
-    f << "# Open Bamboo Networking LAN TLS IPC (auto-generated)\n";
+    f << "# persano's Bamboo Network Plugin LAN TLS IPC (auto-generated)\n";
     if (!g_ca_file.empty()) {
         f << kEnvCaFile << '=' << g_ca_file << '\n';
     }

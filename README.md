@@ -41,10 +41,10 @@ plugin.
 
 Pre-built plugin binaries are available for all supported platforms.
 
-**Stable releases:** [GitHub Releases](https://github.com/ClusterM/open-bamboo-networking/releases)
+**Stable releases:** [GitHub Releases](https://github.com/persano/open-bamboo-networking/releases)
 — tested and tagged versions recommended for general use.
 
-**Interim builds:** [GitHub Pages](https://clusterm.github.io/open-bamboo-networking/)
+**Interim builds (upstream project, not this fork):** [GitHub Pages](https://clusterm.github.io/open-bamboo-networking/)
 — automatically built from the latest commit on the main branch. These
 builds may include new features and bug fixes ahead of the next release, but
 they can also be unstable, contain incomplete functionality, or introduce
@@ -336,11 +336,11 @@ below usually means it works 100% on **P2S**.
 
 **Community help is essential.** If you use another printer model or
 CPU architecture, please try the plugin and open an issue:
-[https://github.com/ClusterM/open-bamboo-networking/issues](https://github.com/ClusterM/open-bamboo-networking/issues)
+[https://github.com/persano/open-bambu-networking-plugin/issues](https://github.com/persano/open-bambu-networking-plugin/issues)
 with what works, what fails, and your firmware / OS / Studio version —
 that is how we turn "not tested" into documented reality. Bug reports,
 regressions, and small compatibility notes all belong in
-**[Issues](https://github.com/ClusterM/open-bamboo-networking/issues)**.
+**[Issues](https://github.com/persano/open-bambu-networking-plugin/issues)**.
 
 The tables below are a feature-level view. For an ABI-level view —
 every single function Studio resolves from the plugin, with per-symbol

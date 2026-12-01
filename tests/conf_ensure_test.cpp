@@ -208,7 +208,7 @@ static int test_fixes_legacy_conf()
     const fs::path dir  = make_temp_dir();
     const fs::path path = dir / obn::config::kConfigFileName;
     write_conf(path,
-               "# Open Bamboo Networking configuration\n"
+               "# Bamboo Network configuration\n"
                "block_cloud = 0\n"
                "client_name = OpenBambooNetworking\n");
     const int packed = obn_ensure_conf_fixes(path.string().c_str());
@@ -216,7 +216,7 @@ static int test_fixes_legacy_conf()
     const std::string body = read_conf(path);
     CHECK(body.find("client_name = BambuStudio\n") != std::string::npos);
     CHECK(body.find("log_to_file = 1\n") != std::string::npos);
-    CHECK(body.find("# Open Bamboo Networking configuration\n") != std::string::npos);
+    CHECK(body.find("# Bamboo Network configuration\n") != std::string::npos);
     return 0;
 }
 

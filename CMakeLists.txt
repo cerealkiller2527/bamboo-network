@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(open-bamboo-networking
     VERSION 0.1.0
-    DESCRIPTION "Open Bamboo Networking — open-source replacement for Bambu Studio's bambu_networking plugin"
+    DESCRIPTION "persano's Bamboo Network Plugin — unofficial fork of ClusterM/open-bamboo-networking, open-source replacement for Bambu Studio's bambu_networking plugin"
     LANGUAGES C CXX
 )
 

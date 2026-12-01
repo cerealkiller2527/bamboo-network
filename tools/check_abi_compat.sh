@@ -1,5 +1,5 @@
 #!/bin/sh
-# ABI-compatibility checker for open-bamboo-networking.
+# ABI-compatibility checker for persano's Bamboo Network Plugin.
 #
 # Baselines live under tools/abi_snapshot/vMM.mm.pp/ (first three version
 # components of a Studio git tag, e.g. v02.06.00.51 -> v02.06.00). That

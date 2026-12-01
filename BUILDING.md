@@ -1,4 +1,4 @@
-# Building Open Bamboo Networking from source
+# Building persano's Bamboo Network Plugin from source
 
 This document covers building the plugin yourself and installing it manually.
 Most users do **not** need this — grab a pre-built archive and run the bundled

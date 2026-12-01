@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open Bamboo Networking — Downloads</title>
+<title>persano's Bamboo Network Plugin — Downloads</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -110,12 +110,14 @@
 <body>
 <div class="container">
 
-<h1>Open Bamboo Networking</h1>
+<h1>persano's Bamboo Network Plugin</h1>
 <p class="subtitle">
   Pre-built <strong>interim</strong> plugin distributions for Bambu Studio and Orca Slicer.
   These builds contain the latest features but may be unstable.
   For stable releases, see <a href="https://github.com/@REPO@/releases">GitHub Releases</a>.
   Source code on <a href="https://github.com/@REPO@">GitHub</a>.
+  <strong>Unofficial fork</strong>, not affiliated with, endorsed by or supported by the upstream
+  author; report problems at <a href="https://github.com/persano/open-bambu-networking-plugin/issues">the plugin issue tracker</a>.
 </p>
 
 <div class="meta">
@@ -153,7 +155,7 @@
 </div>
 
 <footer>
-  <a href="https://github.com/@REPO@">Open Bamboo Networking</a> &mdash;
+  <a href="https://github.com/@REPO@">persano's Bamboo Network Plugin</a> &mdash;
   open-source replacement for Bambu Lab's proprietary network plugin
 </footer>
 
