@@ -1,4 +1,4 @@
-# Build and test open-bamboo-networking on Linux x64 / aarch64,
+# Build and test persano's Bamboo Network Plugin on Linux x64 / aarch64,
 # Windows x64 + ARM64 (MSVC + vcpkg manifest), and macOS arm64.
 # release.yml always builds both macOS architectures.
 #

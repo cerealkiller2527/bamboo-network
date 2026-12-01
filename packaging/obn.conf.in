@@ -1,4 +1,4 @@
-# Open Bamboo Networking -- user settings
+# persano's Bamboo Network Plugin -- user settings
 #
 # Log settings can also be set via OBN_LOG_* environment variables;
 # when set, they take priority over this file.

@@ -1,5 +1,5 @@
 {
     "version": "@OBN_VERSION@",
-    "description": "Open Bamboo Networking @PROJECT_VERSION@ (opensource replacement)",
+    "description": "persano's Bamboo Network Plugin @OBN_PROJECT_VERSION_STRING@ (opensource replacement)",
     "force": false
 }
