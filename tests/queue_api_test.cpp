@@ -327,6 +327,10 @@ static void test_devices_watch_snapshot()
     CHECK(p.find("state").as_string() == "idle");
     CHECK(p.find("job.state").as_string() == "completed");
     CHECK(p.find("job.progress_percent").as_number() == 100);
+    // Display-only layer counters: 06 set layer_num 137, total_layer_num
+    // 137 came from the pushall and survives the deltas.
+    CHECK(p.find("job.layer_num").as_number() == 137);
+    CHECK(p.find("job.total_layer_num").as_number() == 137);
     CHECK(p.find("temperature.nozzle_c").as_number() == 220.2);
     CHECK(p.find("nozzle_diameter").as_number() == 0.4);
     CHECK(p.find("status_age_ms").is_number());

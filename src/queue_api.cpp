@@ -544,6 +544,18 @@ json::Value build_job(const json::Value& print_v, const std::string& gcode)
         pct = json::Value(v);
     }
     j["progress_percent"] = pct;
+
+    // Display-only layer counters, the printer's own report (PR #7
+    // comment 7336276857): null until a frame carries them, never used
+    // for state, submission or completion.
+    const json::Value& ln = print_v.find("layer_num");
+    j["layer_num"] =
+        ln.is_number() && ln.as_number() >= 0 ? json::Value(ln.as_number())
+                                              : json::Value(nullptr);
+    const json::Value& tl = print_v.find("total_layer_num");
+    j["total_layer_num"] =
+        tl.is_number() && tl.as_number() >= 0 ? json::Value(tl.as_number())
+                                              : json::Value(nullptr);
     return json::Value(std::move(j));
 }
 

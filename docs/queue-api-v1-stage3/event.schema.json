@@ -207,6 +207,20 @@
             }
           ]
         },
+        "layer_num": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Display only: current layer from the printer report, null until reported."
+        },
+        "total_layer_num": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Display only: total layers from the printer report, null until reported."
+        },
         "terminal": {
           "anyOf": [
             {

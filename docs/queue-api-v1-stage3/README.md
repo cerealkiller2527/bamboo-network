@@ -143,6 +143,9 @@ watch sets; never take over Orca's subscriptions or selected device.
 Return an additive `job_id` on correlated job snapshots/events while retaining the
 existing `job_key`. A newly accepted job may have `job_key:null`; fill it only after
 reliable native correlation. Stage-2 fields such as progress and task tag remain.
+`layer_num` and `total_layer_num` are optional display-only counters on the job
+object, null until a printer frame reports them; they never drive state,
+submission or completion.
 
 States: `pending`, `preparing`, `printing`, `paused`, `completed`, `failed`,
 `cancelled`, `unknown`. The response and `job.state` event use the same job ID from
