@@ -3,7 +3,7 @@
 // Guards against the MSVC ARM64 /O2 /Gs0 OpenSSL codegen defect: the prologue
 // of tls_parse_all_extensions called __chkstk before spilling x30, so the
 // function returned into its own prologue and OrcaSlicer crashed during the
-// Bambu cloud MQTT login (persano/open-bambu-networking-plugin#10,
+// Bambu cloud MQTT login (persano/bamboo-network-plugin#10,
 // openssl/openssl#26239). A real TLS 1.3 handshake, both ends in this
 // process, exercises that function on every CI platform.
 

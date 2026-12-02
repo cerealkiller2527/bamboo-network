@@ -443,7 +443,7 @@ Write-Host "Next steps:"
 Write-Host "  1. Launch $ClientLabel - it should load the Bamboo Network plugin"
 Write-Host "  2. Edit $ObnConf to customize plugin behavior (created on first launch)"
 Write-Host ""
-Write-Host "GitHub:   https://github.com/persano/open-bamboo-networking (this fork)" -ForegroundColor Cyan
+Write-Host "GitHub:   https://github.com/persano/bamboo-network (this fork)" -ForegroundColor Cyan
 Write-Host "Upstream: https://github.com/ClusterM/open-bamboo-networking (not the maintainer of this build)" -ForegroundColor DarkGray
 Write-Host ""
 

@@ -5,7 +5,7 @@
 It is not affiliated with, endorsed by, or supported by the upstream author, and it
 releases under its own version line (`v0.2.x`), not the upstream one. Every problem
 with this fork belongs on the plugin issue tracker,
-[persano/open-bambu-networking-plugin/issues](https://github.com/persano/open-bambu-networking-plugin/issues),
+[persano/bamboo-network-plugin/issues](https://github.com/persano/bamboo-network-plugin/issues),
 not upstream.
 
 Open-source drop-in replacement for Bambu Studio's proprietary `bambu_networking`
@@ -41,7 +41,7 @@ plugin.
 
 Pre-built plugin binaries are available for all supported platforms.
 
-**Stable releases:** [GitHub Releases](https://github.com/persano/open-bamboo-networking/releases)
+**Stable releases:** [GitHub Releases](https://github.com/persano/bamboo-network/releases)
 — tested and tagged versions recommended for general use.
 
 **Interim builds (upstream project, not this fork):** [GitHub Pages](https://clusterm.github.io/open-bamboo-networking/)
@@ -336,11 +336,11 @@ below usually means it works 100% on **P2S**.
 
 **Community help is essential.** If you use another printer model or
 CPU architecture, please try the plugin and open an issue:
-[https://github.com/persano/open-bambu-networking-plugin/issues](https://github.com/persano/open-bambu-networking-plugin/issues)
+[https://github.com/persano/bamboo-network-plugin/issues](https://github.com/persano/bamboo-network-plugin/issues)
 with what works, what fails, and your firmware / OS / Studio version —
 that is how we turn "not tested" into documented reality. Bug reports,
 regressions, and small compatibility notes all belong in
-**[Issues](https://github.com/persano/open-bambu-networking-plugin/issues)**.
+**[Issues](https://github.com/persano/bamboo-network-plugin/issues)**.
 
 The tables below are a feature-level view. For an ABI-level view —
 every single function Studio resolves from the plugin, with per-symbol

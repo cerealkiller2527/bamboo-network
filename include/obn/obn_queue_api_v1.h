@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Versioned C integration API for third-party print queue plugins.
-// Design: https://github.com/persano/open-bambu-networking-plugin/issues/16
+// Design: https://github.com/persano/bamboo-network-plugin/issues/16
 #ifndef OBN_QUEUE_API_V1_H
 #define OBN_QUEUE_API_V1_H
 #include <stdint.h>

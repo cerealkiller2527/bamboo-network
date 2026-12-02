@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(open-bamboo-networking
+project(bamboo-network
     VERSION 0.1.0
     DESCRIPTION "persano's Bamboo Network Plugin — unofficial fork of ClusterM/open-bamboo-networking, open-source replacement for Bambu Studio's bambu_networking plugin"
     LANGUAGES C CXX
@@ -1330,7 +1330,7 @@ if(OBN_BUILD_TESTS AND NOT WIN32)
 
     # TLS handshake smoke test: a real TLS 1.3 handshake in-process catches
     # toolchain miscompiles of OpenSSL's extension parsing
-    # (persano/open-bambu-networking-plugin#10).
+    # (persano/bamboo-network-plugin#10).
     add_executable(tls_handshake_test tests/tls_handshake_test.cpp)
     target_include_directories(tls_handshake_test PRIVATE include ${OBN_GENERATED_DIR})
     target_link_libraries(tls_handshake_test PRIVATE OpenSSL::SSL OpenSSL::Crypto)

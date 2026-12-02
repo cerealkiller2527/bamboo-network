@@ -5,7 +5,7 @@
 `9ba45b1`), advertised as `command_protocol_revision = "stage3-draft-1"`.
 Nothing changes printer behavior until a consumer submits through them.
 
-Target repository: `persano/open-bamboo-networking`, branch `option-b-cloud-rescue`.
+Target repository: `persano/bamboo-network`, branch `option-b-cloud-rescue`.
 Reviewed base: `08f9b2fa0fbab03f51950cd0e57d91065a944900` (2026-11-21).
 The author owns the native implementation; Orca Plate Queue owns its consumer and
 A1/P1S hardware acceptance. This proposal is not a claim that stage 3 is shipped.

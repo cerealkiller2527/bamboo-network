@@ -10,7 +10,7 @@
 //  - src/agent.cpp:637 rewrites incoming LAN push_status frames in place
 //    ("These rewrite incoming LAN push_status frames in place.") — again
 //    no accumulated state.
-//  - The Python plugin (open-bambu-networking-plugin) has no
+//  - The Python plugin (bamboo-network-plugin) has no
 //    merge/accumulator hits (repo-wide grep).
 //
 // The spec (PandaSpy merge.rs, upstream `merge.rs` doc comment):

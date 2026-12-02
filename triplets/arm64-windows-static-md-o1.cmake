@@ -4,7 +4,7 @@
 # VC-WIN64-* configs add /Gs0): the prologue of tls_parse_all_extensions calls
 # __chkstk before spilling x30, so the function returns into its own prologue
 # and OrcaSlicer crashes during the Bambu cloud MQTT login
-# (persano/open-bambu-networking-plugin#10, openssl/openssl#26239).
+# (persano/bamboo-network-plugin#10, openssl/openssl#26239).
 # Rebuilding OpenSSL at /O1 (with /Gs0 unchanged) produces a correct prologue.
 #
 # vcpkg appends this after its default "/O2 /Oi /Gy /DNDEBUG /Z7", and cl takes

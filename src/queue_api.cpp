@@ -4,7 +4,7 @@
 // capability-gated command.submit / command.get / job.get operations
 // backed by the durable per-account receipt store
 // (docs/queue-api-v1-stage3/README.md).
-// Design: persano/open-bambu-networking-plugin issue #16.
+// Design: persano/bamboo-network-plugin issue #16.
 
 #define OBN_QUEUE_API_BUILD
 #include "obn/obn_queue_api_v1.h"

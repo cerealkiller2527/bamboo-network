@@ -3,7 +3,7 @@ persano's Bamboo Network Plugin — @PLATFORM@ distribution
 
 Build:   @VERSION_LABEL@
 Date:    @DATE@
-GitHub:   https://github.com/persano/open-bamboo-networking (this fork)
+GitHub:   https://github.com/persano/bamboo-network (this fork)
 Upstream: https://github.com/ClusterM/open-bamboo-networking (not the maintainer of this build)
 
 This archive contains pre-built plugin binaries for multiple ABI
