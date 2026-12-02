@@ -480,9 +480,8 @@ bool fetch_and_store(std::string* err)
         return fail(serr);
     }
     // Secret resolution: OBN_CLIENT_AUTH_SECRET env, else an imported
-    // <config_dir>/client_auth_secret.txt (one line, 43 ASCII bytes — the
-    // install UI drop point for clean-room builds), else the embedded
-    // default (compiled out under OBN_EMBED_SECRET=OFF).
+    // <config_dir>/client_auth_secret.txt (one line, 43 ASCII bytes, the
+    // install UI drop point). Nothing is compiled in.
     std::string secret;
     if (const char* v = std::getenv("OBN_CLIENT_AUTH_SECRET"); v && *v) {
         secret = v;

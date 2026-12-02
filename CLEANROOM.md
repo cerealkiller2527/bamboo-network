@@ -23,18 +23,16 @@ own clean-room rule, also ours.
 
 ## Known blockers to a clean-room claim
 
-1. **Embedded vendor secret.** `kClientAuthSecret` in
-   `src/appcert_cipher.cpp` was extracted from a live stock Bambu Studio
-   memory dump (`tools/extract_key_from_dump.py`). Resolution shipped
-   2026-10-27: `-DOBN_EMBED_SECRET=OFF` compiles the constant out
-   entirely (verified: secret absent from the built binary), and such a
-   build sources the secret from `OBN_CLIENT_AUTH_SECRET` (43 ASCII
-   bytes) or `<config_dir>/client_auth_secret.txt` (the import file for
-   the plugin-install flow). The cert-material disk fallback remains
+1. **Embedded vendor secret — RESOLVED 2026-12-02.** The fork used to
+   embed `kClientAuthSecret` in `src/appcert_cipher.cpp`, extracted from a
+   live stock Bambu Studio memory dump (`tools/extract_key_from_dump.py`).
+   No `client_auth_secret` is compiled in any more, there is no
+   `OBN_EMBED_SECRET` knob, and the constant is gone from the source and
+   from the git history of the fork. The secret now comes from
+   `OBN_CLIENT_AUTH_SECRET` (43 ASCII bytes) or
+   `<config_dir>/client_auth_secret.txt` (the import file for the
+   plugin-install flow). The cert-material disk fallback remains
    `slicer_cert.pem` etc. (`cert_store.cpp`, ClusterM PR #95).
-   **Default remains ON** — releases ship as today — so the blocker is
-   narrowed: a clean-room claim must name the `OBN_EMBED_SECRET=OFF`
-   build configuration.
 2. **RESOLVED 2026-10-27 — app-cert cipher provenance.** The shipped
    expression is ours end to end: `tools/fetch_slicer_credentials.py`
    (fresh python reference) → C++ port in `src/appcert_cipher.cpp`
@@ -64,7 +62,7 @@ above).
 
 | Class | Files | Evidence |
 |-------|-------|----------|
-| **Community facts + self-authored expression** (secret was dump-derived, now `OBN_EMBED_SECRET`-optional) | `appcert_cipher.cpp`, `appcert_fetch.cpp` (+ their `include/obn/appcert.hpp`) | `PROVENANCE` block: algorithm + KATs from published material (BambuSlicerKeySaver `ac097b62` AGPL facts, PR #67 prose, public vectors), expression fresh (python reference → this C++ port); secret from `tools/extract_key_from_dump.py` — the dump-derived part, excluded by `-DOBN_EMBED_SECRET=OFF`; see blocker 2 (resolved) |
+| **Community facts + self-authored expression** (secret was dump-derived, removed from the source and history 2026-12-02) | `appcert_cipher.cpp`, `appcert_fetch.cpp` (+ their `include/obn/appcert.hpp`) | `PROVENANCE` block: algorithm + KATs from published material (BambuSlicerKeySaver `ac097b62` AGPL facts, PR #67 prose, public vectors), expression fresh (python reference → this C++ port); secret from `tools/extract_key_from_dump.py` — the dump-derived part, no longer shipped |
 | **Vendor data (facts, no code)** | `err_table.cpp`, `err_table_data.cpp` (auto-generated) | ATILLLLITA/OpenBambuFarmAPI `farm-errors.md` (GNU FDL) + PandaSpy HMS `en.json` asset, both attributed in-file |
 | **Wire (MITM) primary** | `camera/ICameraSource.hpp`, `camera/TutkCameraSource.cpp`, `camera/TutkCameraSource.hpp`, `camera/tutk/Fec.cpp`, `camera/tutk/Fec.hpp`, `camera/tutk/IotcClient.cpp`, `camera/tutk/IotcProtocol.hpp`, `camera/tutk/TutkSession.cpp`, `camera/tutk/TutkSession.hpp`, `camera_probe.cpp`, `camera_url.cpp`, `abi_http.cpp`, `abi_makerworld.cpp`, `abi_user.cpp`, `cloud_auth.cpp`, `cloud_print.cpp`, `cloud_filament.cpp`, `cloud_presets.cpp`, `ftps.cpp`, `ftps_parse.hpp`, `mqtt_client.cpp`, `bind_cloud.cpp`, `lan_bind_tcp.cpp`, `lan_session.cpp`, `ssdp.cpp`, `tunnel_local.cpp`, `tunnel_upload.cpp`, `tls_dial.cpp`, `cover_cache.cpp`, `cover_server.cpp` | `WIRE`/`RESEARCH` markers; TUTK client explicitly "as observed on the wire" (clean-room P2P, `SOLUTIONS_AND_FINDINGS.md` §3); `bind_cloud` "Stock: POST/GET…" comments |
 | **Studio source primary** | `abi_bind.cpp`, `abi_callbacks.cpp`, `abi_camera.cpp`, `abi_cloud.cpp`, `abi_filament.cpp`, `abi_ft.cpp`, `abi_lan.cpp`, `abi_lifecycle.cpp`, `abi_meta.cpp`, `abi_presets.cpp`, `abi_print.cpp`, `abi_track.cpp`, `print_job.cpp`, `signing.cpp`, `config.cpp`, `lan_tls.cpp`, `cert_store.cpp`, `auth.cpp`, `state.cpp`, `print_job_naming.cpp`, `print_params_ftp_prefs.cpp` | `STUDIO` markers / in-file Studio citations (`abi_ft`: `slic3r/Utils/FileTransferUtils.hpp`; `print_job`: `PrintJob::process` lan branch); ABI contract = Studio C ABI |
@@ -96,15 +94,14 @@ from wire observation only — the SDK itself was never decompiled.
 
 ## Upgrade path to a claim
 
-1. ~~Strip `kClientAuthSecret` from default builds~~ — **done 2026-10-27**
-   as an opt-in: `-DOBN_EMBED_SECRET=OFF` (default `ON` keeps current
-   delivery), env var + `<config_dir>/client_auth_secret.txt` supply the
-   secret in clean builds; both configurations tested (`appcert_test`
-   passes, full ctest 35/35 with the flag on).
+1. ~~Strip `kClientAuthSecret` from default builds~~ — **done 2026-12-02**:
+   the constant is removed from the source and no build embeds it. The env
+   var + `<config_dir>/client_auth_secret.txt` supply the secret at
+   runtime; `appcert_test` and the full ctest suite cover the new default.
 2. ~~File-by-file provenance pass over `src/`~~ — **done 2026-10-27**, table
    above; all 68 tracked files classified, sole binary-analysis instance =
    the app-cert pair.
 3. ~~Use "clean-room" wording in `README.md` and the workspace
    `PROJECT_OVERVIEW.md`~~ — **done 2026-10-27**: both name the claim
-   scoped to `-DOBN_EMBED_SECRET=OFF` with a pointer here. The plugin
+   scoped to the no-embedded-secret build with a pointer here. The plugin
    install screen carries the matching import hint.

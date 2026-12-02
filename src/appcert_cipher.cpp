@@ -37,8 +37,9 @@
 //          --client-auth-secret <tmp>\slicer_client_auth_secret.txt ^
 //          --server-wrap-key server_wrap_key.pem --out-dir <tmp2>
 //      (must print "OK: private key modulus matches leaf certificate")
-//   5. Replace kClientAuthSecret below with the new 43 bytes (they are
-//      ASCII; keep it a C string) and record the extraction date here.
+//   5. Supply the new 43 bytes at runtime as OBN_CLIENT_AUTH_SECRET, or drop
+//      them in <config_dir>/client_auth_secret.txt, and record the extraction
+//      date here.
 //
 // ALTERNATIVE (no embedded secret): the user supplies slicer_cert.pem /
 // slicer_crl.pem / slicer_key.pem in the obn config dir (signing.cpp reads
@@ -48,13 +49,12 @@
 // path needs a manual refresh whenever Bambu rotates the certificate; the
 // fetch implemented here does not.
 //
-// OVERRIDE: setting OBN_CLIENT_AUTH_SECRET (43 ASCII bytes) replaces the
-// embedded default at runtime — rotation without a rebuild. A clean-room
-// build (-DOBN_EMBED_SECRET=OFF) compiles kClientAuthSecret out entirely;
-// such builds take the secret from the env var or from
+// SECRET SOURCE: no client_auth_secret is compiled in. The value comes from
+// OBN_CLIENT_AUTH_SECRET (43 ASCII bytes) or from
 // <config_dir>/client_auth_secret.txt (checked in appcert_fetch.cpp). The
-// disk fallback for the cert material itself already exists in
-// cert_store.cpp (ClusterM PR #95).
+// stock value is vendor material and is not redistributed here. The disk
+// fallback for the cert material itself already exists in cert_store.cpp
+// (ClusterM PR #95).
 //
 // The cipher itself is Bambu's published appcert_cipher (custom S-box AES-
 // 256-CTR over fixed key 00..1f, counter from 2) — ported 1:1 from
@@ -89,15 +89,9 @@ namespace obn::appcert {
 
 namespace {
 
-#ifdef OBN_EMBED_SECRET
-// The 43-byte client_auth_secret: app-cert CN prefix
-// "GLOF3813734089-eed1e0410000" + fixed tail "TAIL-REDACTED".
-// ASCII; hex would be HEX-REDACTED.
-constexpr char kClientAuthSecret[] =
-    "REDACTED-CLIENT-AUTH-SECRET0123456789abcdef";
-static_assert(sizeof(kClientAuthSecret) - 1 == 43,
-              "client_auth_secret must stay 43 bytes");
-#endif // OBN_EMBED_SECRET
+// No client_auth_secret is compiled in. The stock value is vendor material
+// and is not redistributed here; it comes from OBN_CLIENT_AUTH_SECRET or
+// <config_dir>/client_auth_secret.txt at runtime (see appcert_fetch.cpp).
 
 // Public key of CN=service.bambulab.com (server wrap key, published in the
 // reverse-networking docs' service.crt). Wraps the ephemeral AES-GCM session
@@ -308,11 +302,7 @@ std::string client_auth_secret()
     // with HTTP 4xx.
     if (const char* v = std::getenv("OBN_CLIENT_AUTH_SECRET"); v && *v)
         return v;
-#ifdef OBN_EMBED_SECRET
-    return kClientAuthSecret;
-#else
     return {};
-#endif
 }
 
 const char* server_wrap_key_pem() { return kServerWrapKeyPem; }
