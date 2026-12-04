@@ -97,9 +97,10 @@ to your `./configure --enable-tests ...` call (`0` sets no per-test limit;
 | `--build-dir=DIR`         | `build`                                                        | Where CMake writes its build tree. Only relevant if you want to keep several builds side by side.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `--cmake-arg=ARG`         | none                                                           | Pass an arbitrary flag through to CMake (e.g. `--cmake-arg=-GNinja`). Repeatable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-**Client auth secret:** no vendor `client_auth_secret` is compiled into the
-binary. Supply it via `OBN_CLIENT_AUTH_SECRET` or
-`<config_dir>/client_auth_secret.txt` (details and provenance:
+**Client auth secret:** no vendor `client_auth_secret` is committed to the
+repo. Release CI embeds it at configure time from the `OBN_CLIENT_AUTH_SECRET`
+Actions secret; other builds supply it via the `OBN_CLIENT_AUTH_SECRET` env var
+or `<config_dir>/client_auth_secret.txt` (details and provenance:
 `CLEANROOM.md`).
 
 **Version auto-detection** (omit `--with-version`):

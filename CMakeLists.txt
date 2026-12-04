@@ -153,8 +153,29 @@ endif()
 
 option(OBN_RELEASE "Build a release (show project version instead of commit hash)" OFF)
 
-# No client_auth_secret is compiled in. It comes from OBN_CLIENT_AUTH_SECRET
-# or <config_dir>/client_auth_secret.txt at runtime (see src/appcert_fetch.cpp).
+# client_auth_secret: nothing committed to the repo. Release CI embeds the
+# 43-byte value from the OBN_CLIENT_AUTH_SECRET Actions secret (read from the
+# environment at configure time, or -DOBN_CLIENT_AUTH_SECRET=...); a build
+# without it embeds nothing and resolves the secret at runtime from the
+# OBN_CLIENT_AUTH_SECRET env var or <config_dir>/client_auth_secret.txt
+# (src/appcert_fetch.cpp).
+if(NOT OBN_CLIENT_AUTH_SECRET AND DEFINED ENV{OBN_CLIENT_AUTH_SECRET})
+    set(OBN_CLIENT_AUTH_SECRET "$ENV{OBN_CLIENT_AUTH_SECRET}")
+endif()
+if(OBN_CLIENT_AUTH_SECRET)
+    # CMake's regex engine has no {n} intervals; check the length directly.
+    string(LENGTH "${OBN_CLIENT_AUTH_SECRET}" _obn_secret_len)
+    if(NOT _obn_secret_len EQUAL 43)
+        message(FATAL_ERROR "OBN_CLIENT_AUTH_SECRET must be exactly 43 bytes (got ${_obn_secret_len})")
+    endif()
+    if(OBN_CLIENT_AUTH_SECRET MATCHES "\\)OBN")
+        message(FATAL_ERROR "OBN_CLIENT_AUTH_SECRET must not contain )OBN")
+    endif()
+endif()
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/client_auth_secret_embedded.h.in"
+    "${OBN_GENERATED_DIR}/client_auth_secret_embedded.h"
+    @ONLY)
 
 # Extract OBN_PROJECT_VERSION from the single source of truth: include/obn/version.hpp
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/obn/version.hpp" _obn_ver_hpp)

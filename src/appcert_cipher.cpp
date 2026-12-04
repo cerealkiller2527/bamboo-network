@@ -49,11 +49,12 @@
 // path needs a manual refresh whenever Bambu rotates the certificate; the
 // fetch implemented here does not.
 //
-// SECRET SOURCE: no client_auth_secret is compiled in. The value comes from
-// OBN_CLIENT_AUTH_SECRET (43 ASCII bytes) or from
-// <config_dir>/client_auth_secret.txt (checked in appcert_fetch.cpp). The
-// stock value is vendor material and is not redistributed here. The disk
-// fallback for the cert material itself already exists in cert_store.cpp
+// SECRET SOURCE: no client_auth_secret is committed to the repo. Release CI
+// embeds the 43-byte value at configure time (OBN_CLIENT_AUTH_SECRET, see
+// CMakeLists.txt); otherwise it comes from the OBN_CLIENT_AUTH_SECRET env
+// var or <config_dir>/client_auth_secret.txt (checked in
+// appcert_fetch.cpp). The disk fallback for the cert material itself already
+// exists in cert_store.cpp
 // (ClusterM PR #95).
 //
 // The cipher itself is Bambu's published appcert_cipher (custom S-box AES-
@@ -71,6 +72,7 @@
 #endif
 
 #include "obn/appcert.hpp"
+#include "client_auth_secret_embedded.h"
 
 #include <openssl/bio.h>
 #include <openssl/bn.h>
@@ -89,9 +91,11 @@ namespace obn::appcert {
 
 namespace {
 
-// No client_auth_secret is compiled in. The stock value is vendor material
-// and is not redistributed here; it comes from OBN_CLIENT_AUTH_SECRET or
-// <config_dir>/client_auth_secret.txt at runtime (see appcert_fetch.cpp).
+// No client_auth_secret is committed here. Release CI embeds the 43-byte
+// value at configure time (OBN_EMBEDDED_CLIENT_AUTH_SECRET, generated
+// header); local builds generate an empty string and the value comes from
+// OBN_CLIENT_AUTH_SECRET or <config_dir>/client_auth_secret.txt at runtime
+// (see appcert_fetch.cpp).
 
 // Public key of CN=service.bambulab.com (server wrap key, published in the
 // reverse-networking docs' service.crt). Wraps the ephemeral AES-GCM session
@@ -296,13 +300,13 @@ struct CtxDel { void operator()(BN_CTX* p) const { BN_CTX_free(p); } };
 
 std::string client_auth_secret()
 {
-    // Runtime override for rotation without a rebuild, and for builds that
-    // ship without the embedded default (see the OVERRIDE note above).
-    // A wrong-length value is passed through as-is; the endpoint rejects it
-    // with HTTP 4xx.
+    // Runtime override for rotation without a rebuild (the env var wins
+    // over the value embedded at configure time). A wrong-length value is
+    // passed through as-is; the endpoint rejects it with HTTP 4xx.
     if (const char* v = std::getenv("OBN_CLIENT_AUTH_SECRET"); v && *v)
         return v;
-    return {};
+    // Embedded at configure time by release CI; "" in local builds.
+    return OBN_EMBEDDED_CLIENT_AUTH_SECRET;
 }
 
 const char* server_wrap_key_pem() { return kServerWrapKeyPem; }

@@ -19,8 +19,10 @@ namespace obn::appcert {
 
 // The 43-byte client_auth_secret (app-cert CN prefix + fixed ASCII tail).
 // Never logged or added to headers — only ever AES-GCM-encrypted into the
-// request URL path segment. It is not compiled in: OBN_CLIENT_AUTH_SECRET
-// (43 bytes) or <config_dir>/client_auth_secret.txt supplies it at runtime.
+// request URL path segment. Not committed to the repo: release CI embeds it
+// at configure time (OBN_CLIENT_AUTH_SECRET), otherwise the
+// OBN_CLIENT_AUTH_SECRET env var or <config_dir>/client_auth_secret.txt
+// supplies it at runtime.
 std::string client_auth_secret();
 
 // PEM SubjectPublicKeyInfo of CN=service.bambulab.com — the public "server

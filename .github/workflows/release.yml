@@ -69,6 +69,8 @@ jobs:
     name: v${{ matrix.abi }}.xx-linux-${{ matrix.arch }}
     needs: [preflight]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    env:
+      OBN_CLIENT_AUTH_SECRET: ${{ secrets.OBN_CLIENT_AUTH_SECRET }}
     strategy:
       fail-fast: false
       matrix:
@@ -141,6 +143,8 @@ jobs:
     name: v${{ matrix.abi }}.xx-windows-${{ matrix.arch }}
     needs: [preflight]
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    env:
+      OBN_CLIENT_AUTH_SECRET: ${{ secrets.OBN_CLIENT_AUTH_SECRET }}
     strategy:
       fail-fast: false
       matrix:
@@ -228,6 +232,8 @@ jobs:
     name: v${{ matrix.abi }}.xx-macos-${{ matrix.arch }}
     needs: [preflight]
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel' }}
+    env:
+      OBN_CLIENT_AUTH_SECRET: ${{ secrets.OBN_CLIENT_AUTH_SECRET }}
     strategy:
       fail-fast: false
       matrix:

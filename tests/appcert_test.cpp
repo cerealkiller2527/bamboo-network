@@ -168,9 +168,10 @@ int test_b64url()
 
 int test_bootstrap_values()
 {
-    // No client_auth_secret is compiled in; it is resolved at runtime from
-    // OBN_CLIENT_AUTH_SECRET or <config_dir>/client_auth_secret.txt.
-    CHECK(obn::appcert::client_auth_secret().empty());
+    // Local builds embed nothing; release CI configures the 43-byte value in
+    // (OBN_CLIENT_AUTH_SECRET), so accept empty or exactly 43 bytes.
+    const std::string embedded = obn::appcert::client_auth_secret();
+    CHECK(embedded.empty() || embedded.size() == 43);
 
     const std::string wrap(obn::appcert::server_wrap_key_pem());
     std::unique_ptr<BIO, BioDel> bio(

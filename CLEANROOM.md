@@ -23,13 +23,15 @@ own clean-room rule, also ours.
 
 ## Known blockers to a clean-room claim
 
-1. **Embedded vendor secret — RESOLVED 2026-12-02.** The fork used to
-   embed `kClientAuthSecret` in `src/appcert_cipher.cpp`, extracted from a
-   live stock Bambu Studio memory dump (`tools/extract_key_from_dump.py`).
-   No `client_auth_secret` is compiled in any more, there is no
-   `OBN_EMBED_SECRET` knob, and the constant is gone from the source and
-   from the git history of the fork. The secret now comes from
-   `OBN_CLIENT_AUTH_SECRET` (43 ASCII bytes) or
+1. **Embedded vendor secret — RESOLVED 2026-12-02, revised 2026-12-04.**
+   The fork used to embed `kClientAuthSecret` in `src/appcert_cipher.cpp`,
+   extracted from a live stock Bambu Studio memory dump
+   (`tools/extract_key_from_dump.py`). The constant is gone from the source
+   and from the git history of the fork, and there is no `OBN_EMBED_SECRET`
+   knob. The 43-byte value now enters the build only as the
+   `OBN_CLIENT_AUTH_SECRET` Actions secret that release CI reads at
+   configure time (nothing is committed), or at runtime from the
+   `OBN_CLIENT_AUTH_SECRET` env var or
    `<config_dir>/client_auth_secret.txt` (the import file for the
    plugin-install flow). The cert-material disk fallback remains
    `slicer_cert.pem` etc. (`cert_store.cpp`, ClusterM PR #95).
