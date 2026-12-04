@@ -34,7 +34,7 @@ namespace obn::cloud_print {
     std::string test_md5_file_hex_upper(const std::string& path);
     std::string test_slurp_file(const std::string& path, std::string* err);
     bool test_apply_mytask_pop(std::map<std::string, std::string>& hdrs,
-                               const std::string& region);
+                               const std::string& region, bool printer_secured);
     bool test_should_retry_mytask_pop(int status_code, bool pop_attached);
 }
 
@@ -855,7 +855,7 @@ static void test_utf8_file_paths()
 }
 
 // ---------------------------------------------------------------------------
-// mytask_pop: PoP headers on POST /my/task (default = on in every region)
+// mytask_pop: PoP headers on POST /my/task (default = per-printer gate)
 // ---------------------------------------------------------------------------
 
 // Write a throwaway RSA key + matching self-signed leaf as slicer_key.pem /
@@ -910,8 +910,11 @@ static bool write_test_signing_material(const std::filesystem::path& dir)
 
 static void test_mytask_pop_default_on()
 {
-    // Default Settings (no mytask_pop key): the pair attaches in every
-    // region, because an unsigned dispatch fails printer verification.
+    // Default Settings (no mytask_pop key): the pair follows the target.
+    // A secured printer (Developer Mode off) gets the pair in every
+    // region, because an unsigned dispatch fails printer verification; a
+    // target that reports no secured mode must not get it, or the cloud
+    // sends url_enc only and old firmware rejects the task (issue #23).
     const auto dir = std::filesystem::temp_directory_path()
                      / "obn-mytask-pop-default";
     std::filesystem::remove_all(dir);
@@ -926,15 +929,20 @@ static void test_mytask_pop_default_on()
 
     std::map<std::string, std::string> global;
     global["X-BBL-Client-Name"] = "BambuStudio";
-    CHECK(obn::cloud_print::test_apply_mytask_pop(global, "GLOBAL"));
+    CHECK(obn::cloud_print::test_apply_mytask_pop(global, "GLOBAL", true));
     CHECK(global.count("x-bbl-app-certification-id") == 1);
     CHECK(global.count("x-bbl-device-security-sign") == 1);
     CHECK(global.at("X-BBL-Client-Name") == "BambuStudio");
 
     std::map<std::string, std::string> cn;
-    CHECK(obn::cloud_print::test_apply_mytask_pop(cn, "CN"));
+    CHECK(obn::cloud_print::test_apply_mytask_pop(cn, "CN", true));
     CHECK(cn.count("x-bbl-app-certification-id") == 1);
     CHECK(cn.count("x-bbl-device-security-sign") == 1);
+
+    std::map<std::string, std::string> unsecured;
+    CHECK(!obn::cloud_print::test_apply_mytask_pop(unsecured, "GLOBAL", false));
+    CHECK(unsecured.count("x-bbl-app-certification-id") == 0);
+    CHECK(unsecured.count("x-bbl-device-security-sign") == 0);
 
     std::filesystem::remove_all(dir);
 }
@@ -956,7 +964,7 @@ static void test_mytask_pop_on_without_material_is_noop()
     // than a blank pair (a blank pair 403s on its own). Forced on for a
     // global region too.
     std::map<std::string, std::string> hdrs;
-    CHECK(!obn::cloud_print::test_apply_mytask_pop(hdrs, "GLOBAL"));
+    CHECK(!obn::cloud_print::test_apply_mytask_pop(hdrs, "GLOBAL", true));
     CHECK(hdrs.count("x-bbl-app-certification-id") == 0);
     CHECK(hdrs.count("x-bbl-device-security-sign") == 0);
 
@@ -977,10 +985,11 @@ static void test_mytask_pop_on_with_material_attaches_pair()
     obn::config::load_or_create(dir.string());
     obn::signing::invalidate_cache();
 
-    // Forced on: attaches for a global region.
+    // Forced on: attaches for a global region, even when the target does
+    // not report secured mode (explicit 1 beats the per-printer gate).
     std::map<std::string, std::string> hdrs;
     hdrs["X-BBL-Client-Name"] = "BambuStudio";
-    CHECK(obn::cloud_print::test_apply_mytask_pop(hdrs, "GLOBAL"));
+    CHECK(obn::cloud_print::test_apply_mytask_pop(hdrs, "GLOBAL", false));
 
     const auto cert_id = hdrs.find("x-bbl-app-certification-id");
     const auto sign    = hdrs.find("x-bbl-device-security-sign");
@@ -992,15 +1001,15 @@ static void test_mytask_pop_on_with_material_attaches_pair()
     // PoP must not clobber the client identity headers.
     CHECK(hdrs.at("X-BBL-Client-Name") == "BambuStudio");
 
-    // Explicit 0 forces the pair off even on the CN cloud, where the
-    // default would attach it.
+    // Explicit 0 forces the pair off even for a secured target on the CN
+    // cloud, where the default would attach it.
     {
         std::ofstream out(dir / "obn.conf");
         out << "mytask_pop = 0\n";
     }
     obn::config::load_or_create(dir.string());
     std::map<std::string, std::string> off;
-    CHECK(!obn::cloud_print::test_apply_mytask_pop(off, "CN"));
+    CHECK(!obn::cloud_print::test_apply_mytask_pop(off, "CN", true));
     CHECK(off.count("x-bbl-app-certification-id") == 0);
     CHECK(off.count("x-bbl-device-security-sign") == 0);
 
@@ -1009,7 +1018,8 @@ static void test_mytask_pop_on_with_material_attaches_pair()
 
 static void test_mytask_pop_auto_on_everywhere()
 {
-    // `auto` behaves like the absent key: the pair attaches in every region.
+    // `auto` behaves like the absent key: the pair follows the target's
+    // secured mode instead of a region rule.
     const auto dir = std::filesystem::temp_directory_path()
                      / "obn-mytask-pop-auto";
     std::filesystem::remove_all(dir);
@@ -1023,14 +1033,19 @@ static void test_mytask_pop_auto_on_everywhere()
     obn::signing::invalidate_cache();
 
     std::map<std::string, std::string> global;
-    CHECK(obn::cloud_print::test_apply_mytask_pop(global, "GLOBAL"));
+    CHECK(obn::cloud_print::test_apply_mytask_pop(global, "GLOBAL", true));
     CHECK(global.count("x-bbl-app-certification-id") == 1);
     CHECK(global.count("x-bbl-device-security-sign") == 1);
 
     std::map<std::string, std::string> cn;
-    CHECK(obn::cloud_print::test_apply_mytask_pop(cn, "CN"));
+    CHECK(obn::cloud_print::test_apply_mytask_pop(cn, "CN", true));
     CHECK(cn.count("x-bbl-app-certification-id") == 1);
     CHECK(cn.count("x-bbl-device-security-sign") == 1);
+
+    std::map<std::string, std::string> unsecured;
+    CHECK(!obn::cloud_print::test_apply_mytask_pop(unsecured, "GLOBAL", false));
+    CHECK(unsecured.count("x-bbl-app-certification-id") == 0);
+    CHECK(unsecured.count("x-bbl-device-security-sign") == 0);
 
     std::filesystem::remove_all(dir);
 }

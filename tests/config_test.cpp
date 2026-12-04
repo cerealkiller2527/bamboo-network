@@ -229,7 +229,7 @@ static int test_new_keys_defaults()
     CHECK(cfg.bambusource_log_to_file.empty());
     CHECK(cfg.bambusource_log_file.empty());
     CHECK(cfg.mytask_pop == false);
-    CHECK(cfg.mytask_pop_set == false); // absent = default (PoP on everywhere)
+    CHECK(cfg.mytask_pop_set == false); // absent = per-printer default (apply_mytask_pop gate)
     return 0;
 }
 
@@ -276,12 +276,12 @@ static int test_mytask_pop_values()
     write_conf(dir, "mytask_pop = 0\n");
     cfg = obn::config::load_or_create(dir.string());
     CHECK(cfg.mytask_pop == false);
-    CHECK(cfg.mytask_pop_set == true);  // explicit 0 forces off, incl. CN
+    CHECK(cfg.mytask_pop_set == true);  // explicit 0 forces off for any printer
 
     write_conf(dir, "mytask_pop = 1\n");
     cfg = obn::config::load_or_create(dir.string());
     CHECK(cfg.mytask_pop == true);
-    CHECK(cfg.mytask_pop_set == true);  // explicit 1 forces on, any region
+    CHECK(cfg.mytask_pop_set == true);  // explicit 1 forces on, any printer
 
     write_conf(dir, "mytask_pop = junk\n");
     cfg = obn::config::load_or_create(dir.string());

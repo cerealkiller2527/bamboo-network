@@ -754,15 +754,22 @@ std::string build_task_body(const BBL::PrintParams& p,
 
 // Attach the obn.conf mytask_pop signing pair to the /my/task headers.
 //
-// The default (key absent or `auto`) attaches the pair in every region:
-// without it the cloud signs the MQTT dispatch without its service
-// certificate and the printer rejects the task (84033543 on
-// api.bambulab.com, P1S fw 01.10.00.18, 2026-11-17; research/13.05),
-// and the CN cloud additionally 403s the bearer-only request (H2D
-// report 2026-10-08; research/10.05 lists /my/task as PoP-required on
-// secured printers).
-// mytask_pop = 1 forces the pair on for any region, 0 forces it off
-// (including CN). On, we attach x-bbl-app-certification-id +
+// The default (key absent or `auto`) attaches the pair only when the
+// target printer reports secured mode (printer_secured, from
+// Agent::developer_mode_effective). The pair decides the shape of the
+// dispatch the cloud sends: with it, the cloud field-encrypts and the
+// frame carries url_enc only; without it, cleartext url (research/10.03).
+// Secured firmware reads url_enc and some accounts 403 the bearer-only
+// request (84033543 on api.bambulab.com, P1S fw 01.10.00.18, 2026-11-17,
+// research/13.05; H2D 403 report 2026-10-08, research/10.05), so it needs
+// the pair. Firmware without secured mode (Developer Mode on, or an X1C
+// on fw 01.08.02 whose full status carries no print.fun) reads only the
+// cleartext url: with the pair attached the dispatch has no cleartext url
+// and the printer rejects the task with ERROR STATE before the download
+// (issue #23). One global flag cannot serve both, so the default follows
+// the harvested per-printer mode.
+// mytask_pop = 1 forces the pair on for any printer, 0 forces it off.
+// On, we attach x-bbl-app-certification-id +
 // x-bbl-device-security-sign. add_pop_headers is best-effort and
 // key-match guarded: no material or a key/cert mismatch means no headers
 // rather than a blank pair that would 403 on its own. The cloud verifies
@@ -772,16 +779,18 @@ std::string build_task_body(const BBL::PrintParams& p,
 // MQTT envelope cert_id (`serial+issuer`); add_pop_headers emits the HTTP
 // form, so the MQTT-form 403 does not apply here.
 //
-// Returns true when the pair was attached, false when omitted (effective
-// flag off, or on with unusable signing material).
+// Returns true when the pair was attached, false when omitted (default
+// with a target that does not report secured mode, explicit flag off, or
+// on with unusable signing material).
 bool apply_mytask_pop(std::map<std::string, std::string>& hdrs,
-                      const std::string& region)
+                      const std::string& region, bool printer_secured)
 {
     const auto& cfg = obn::config::current();
-    const bool on = !cfg.mytask_pop_set || cfg.mytask_pop;
+    const bool on = cfg.mytask_pop_set ? cfg.mytask_pop : printer_secured;
     if (!on) {
-        OBN_DEBUG("cloud_print: mytask_pop off (region=%s); PoP headers omitted",
-                  region.c_str());
+        OBN_DEBUG("cloud_print: mytask_pop off (region=%s, %s); PoP headers omitted",
+                  region.c_str(),
+                  cfg.mytask_pop_set ? "config" : "target not secured");
         return false;
     }
     if (!obn::signing::add_pop_headers(hdrs)) {
@@ -800,17 +809,20 @@ bool apply_mytask_pop(std::map<std::string, std::string>& hdrs,
 
 // A 403 on the bearer-only request is the only signal worth a retry with
 // more headers: H2D printers answer 403 on /my/task without the
-// proof-of-possession pair on every cloud region (issue #6, user reports;
-// the default pair now attaches everywhere, so a bare 403 here means the
-// signing material was missing), while any other status means the
-// failure has another cause that extra headers will not fix.
+// proof-of-possession pair on every cloud region (issue #6, user reports),
+// while any other status means the failure has another cause that extra
+// headers will not fix. This also covers a strict account when the
+// per-printer default omitted the pair for a target that later turns out
+// to need it (a bare 403 here with the pair omitted means either a strict
+// account or missing signing material).
 bool should_retry_mytask_pop(int status_code, bool pop_attached)
 { return status_code == 403 && !pop_attached; }
 
 int create_task(const std::string& api, const std::string& region,
                 const std::string& token,
                 const std::string& user_id,
-                const std::string& body, std::string* out_task_id,
+                const std::string& body, bool printer_secured,
+                std::string* out_task_id,
                 BBL::OnUpdateStatusFn update_fn)
 {
     // MakerWorld's /my/task endpoint is picky about amsMapping2 /
@@ -832,7 +844,7 @@ int create_task(const std::string& api, const std::string& region,
                  "BambuStudio; /my/task answers 403 for it (obn.conf "
                  "client_name, see research/06.06-cloud-rest.md)",
                  hdrs["X-BBL-Client-Name"].c_str());
-    const bool pop_attached = apply_mytask_pop(hdrs, region);
+    const bool pop_attached = apply_mytask_pop(hdrs, region, printer_secured);
     req.headers   = std::move(hdrs);
     req.body      = body;
     req.timeout_s = 60;
@@ -915,8 +927,8 @@ std::string test_md5_file_hex_upper(const std::string& path)
 std::string test_slurp_file(const std::string& path, std::string* err)
     { return slurp_file(path, err); }
 bool test_apply_mytask_pop(std::map<std::string, std::string>& hdrs,
-                           const std::string& region)
-    { return apply_mytask_pop(hdrs, region); }
+                           const std::string& region, bool printer_secured)
+    { return apply_mytask_pop(hdrs, region, printer_secured); }
 bool test_should_retry_mytask_pop(int status_code, bool pop_attached)
     { return should_retry_mytask_pop(status_code, pop_attached); }
 } // namespace cloud_print
@@ -1109,8 +1121,11 @@ int Agent::run_cloud_print_job(const BBL::PrintParams& p,
     std::string task_body = build_task_body(p, info.project_id, info.model_id,
                                             info.profile_id, use_lan_channel);
     std::string task_id;
+    // PoP gate: secured firmware (Developer Mode off) needs the pair, the
+    // cleartext-url readers must not get it (issue #23).
+    const bool printer_secured = !developer_mode_effective(p.dev_id);
     if (int rc = create_task(api, cloud_region(), token, uid, task_body,
-                             &task_id, update_fn);
+                             printer_secured, &task_id, update_fn);
         rc != 0) return rc;
 
 

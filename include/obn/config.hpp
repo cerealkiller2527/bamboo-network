@@ -141,18 +141,21 @@ struct Settings {
 
     // Attach proof-of-possession headers (`x-bbl-app-certification-id` +
     // `x-bbl-device-security-sign`) to POST /v1/user-service/my/task.
-    // Default (key absent or `auto`) attaches the pair in every region:
-    // without it the cloud signs the MQTT dispatch without its service
-    // certificate and the printer rejects the task (84033543 on
-    // api.bambulab.com, P1S fw 01.10.00.18, 2026-11-17; research 13.05),
-    // and the CN cloud additionally 403s the bearer-only request (H2D
-    // report 2026-10-08, research 10.05). Set 1 to force the pair on for
-    // any region, 0 to force it off (including CN). add_pop_headers
-    // silently sends nothing when the slicer key/cert material is absent or
-    // mismatched, so the default is safe on accounts without credentials.
+    // Default (key absent or `auto`) follows the target printer's
+    // harvested mode: attached when it reports secured mode (the cloud
+    // then field-encrypts the dispatch into url_enc, which secured
+    // firmware requires, and without the pair some accounts 403 the
+    // request: 84033543 on api.bambulab.com, P1S fw 01.10.00.18,
+    // 2026-11-17, research 13.05; H2D 403 report 2026-10-08, research
+    // 10.05), omitted when the target reports no secured mode (its
+    // firmware reads only the cleartext url, issue #23). Set 1 to force
+    // the pair on for any printer, 0 to force it off. add_pop_headers
+    // silently sends nothing when the slicer key/cert material is absent
+    // or mismatched, so the default is safe on accounts without
+    // credentials.
     bool mytask_pop = false;
     // Whether obn.conf carries an explicit mytask_pop = 0/1, as opposed to
-    // the absent-key (or `mytask_pop = auto`) default-on behaviour.
+    // the absent-key (or `mytask_pop = auto`) per-printer default.
     bool mytask_pop_set = false;
 
     // BambuSource logging — propagated to libBambuSource via obn.env
