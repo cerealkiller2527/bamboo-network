@@ -69,8 +69,11 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.abi }}" != "all" ] && [ -n "${{ inputs.abi }}" ]; then
             VERSIONS=$(jq -nc --arg v "${{ inputs.abi }}" '[$v]')
           else
+            # Same keep-list as release.yml: only the series bin/ ships.
+            KEEP='^(02\.08\.01|02\.08\.04|02\.09\.01|02\.09\.02)$'
             VERSIONS=$(ls -d tools/abi_snapshot/v*/ \
               | sed 's|.*/v||; s|/$||' \
+              | grep -E "$KEEP" \
               | jq -Rnc '[inputs]')
           fi
           echo "matrix=$VERSIONS" >> "$GITHUB_OUTPUT"

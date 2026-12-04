@@ -59,9 +59,20 @@ jobs:
       - name: List ABI versions from abi_snapshot dirs
         id: list
         run: |
+          # Ship only the ABI series the distribution keeps in bin/. Older
+          # slicers stay on the last release that built their series (the
+          # note in the plugin README); snapshots of dropped series stay in
+          # tools/abi_snapshot/ for check_abi_compat. Add a series here
+          # when bin/ starts shipping it.
+          KEEP='^(02\.08\.01|02\.08\.04|02\.09\.01|02\.09\.02)$'
           VERSIONS=$(ls -d tools/abi_snapshot/v*/ \
             | sed 's|.*/v||; s|/$||' \
+            | grep -E "$KEEP" \
             | jq -Rnc '[inputs]')
+          if [ -z "$VERSIONS" ] || [ "$VERSIONS" = "[]" ]; then
+            echo "::error::ABI keep-list matched no tools/abi_snapshot/v*/ dirs"
+            exit 1
+          fi
           echo "matrix=$VERSIONS" >> "$GITHUB_OUTPUT"
           echo "Discovered ABI versions: $VERSIONS"
 
