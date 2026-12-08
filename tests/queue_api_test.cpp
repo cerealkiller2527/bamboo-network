@@ -1397,6 +1397,20 @@ static void test_rescue_claim()
     frame("RUNNING");
     CHECK(!obn::queue::ready_for_print(kDevR));
 
+    frame("FINISH"); // releases PB-2's lane
+    send("stage3-rescue-key-03", "PB-3");
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-03");
+    frame("RUNNING");
+    CHECK(refused("PB-3").empty()); // someone else's print is running
+    frame("PREPARE");
+    CHECK(refused("PB-3").empty()); // or being prepared
+    frame("SOMETHING_NEW");
+    CHECK(refused("PB-3").empty()); // unknown state: no resend
+    frame("FINISH");
+    const std::string rescued = refused("PB-3"); // claim kept, idle again
+    CHECK(rescued.find("\"PB-3\"") != std::string::npos);
+    CHECK(refused("PB-3").empty()); // once
+
     obn::queue::test_clear_command_session();
     obn::queue::test_set_dispatch_enabled(true);
     fs::remove_all(cdir, ec);

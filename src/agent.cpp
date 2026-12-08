@@ -1612,6 +1612,15 @@ std::string Agent::refused_print_to_resend(const std::string& dev_id,
     };
     const std::string task_id = text("task_id");
 
+    // Same fresh-idle check as a normal start: another print may have
+    // taken the printer since ours was sent. Unknown is a no. A blocked
+    // try keeps the claim, so a later refusal frame can still rescue.
+    if (!obn::queue::ready_for_print(dev_id)) {
+        OBN_WARN("rescue_cloud_project_file dev=%s task=%s: printer not known to be idle, not re-sending",
+                 dev_id.c_str(), task_id.c_str());
+        return "";
+    }
+
     // Anyone's refused print on this printer shows up here. Only our own is
     // ours to send again, and only once.
     if (!obn::queue::claim_rescue(dev_id, text("subtask_name"))) {
@@ -1642,6 +1651,14 @@ void Agent::rescue_cloud_project_file(const std::string& dev_id,
     // Fire on background thread so we don't block the MQTT receive callback.
     std::string dev_id_copy = dev_id;
     std::thread([this, dev_id_copy, req_json]() mutable {
+        // Checked again right before the send: the printer may have been
+        // taken since refused_print_to_resend ran. No receipt is touched,
+        // so the caller is never told a plain refusal over this.
+        if (!obn::queue::ready_for_print(dev_id_copy)) {
+            OBN_WARN("rescue_cloud_project_file dev=%s: printer not known to be idle, not re-sending",
+                     dev_id_copy.c_str());
+            return;
+        }
         int rc = send_message(dev_id_copy, req_json, /*qos=*/0);
         if (rc == BAMBU_NETWORK_SUCCESS) {
             OBN_INFO("rescue_cloud_project_file dev=%s: signed project_file dispatched OK",
