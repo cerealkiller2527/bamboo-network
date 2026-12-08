@@ -681,10 +681,25 @@ private:
     // task_ids for which we already re-dispatched a rescued project_file.
     std::set<std::string>                       rescued_tasks_;
 
+    // Create-time params of the most recent cloud /my/task dispatch. Kept so
+    // that when the printer answers our locally signed rescue with 84033547
+    // (it cannot path-build the app cert, issue #50) we can re-create the
+    // task with the PoP pair — the dispatch form that firmware accepted
+    // before the mytask_pop gate. Empty dev_id = none. Guarded by mu_.
+    struct PendingCloudTask {
+        std::string dev_id, api, region, token, uid, body, task_id;
+        bool        pop_attached = false;
+    };
+    PendingCloudTask pending_cloud_task_;
+
     void rescue_cloud_project_file(const std::string& dev_id,
                                    const std::string& json);
     void rescue_cloud_liveview(const std::string& dev_id,
                                const std::string& json);
+    // Defined in cloud_print.cpp next to create_task(). Called from a
+    // detached thread out of rescue_cloud_project_file().
+    void retry_cloud_task_with_pop(const std::string& dev_id,
+                                   const std::string& task_id);
 
     // Devices seen on the current cloud session (first report flips them in).
     // disconnect_cloud drains this set to release the RSA pubkeys learned

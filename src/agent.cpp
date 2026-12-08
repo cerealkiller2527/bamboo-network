@@ -1576,9 +1576,8 @@ void Agent::maybe_install_app_cert(const std::string& dev_id)
 void Agent::rescue_cloud_project_file(const std::string& dev_id,
                                        const std::string& json)
 {
-    // Fast prefilter: must contain both the command and the rejection code.
+    // Fast prefilter: only printer replies to a project_file dispatch.
     if (json.find("\"project_file\"") == std::string::npos) return;
-    if (json.find("84033543") == std::string::npos) return;
 
     auto root = obn::json::parse(json);
     if (!root) return;
@@ -1592,22 +1591,47 @@ void Agent::rescue_cloud_project_file(const std::string& dev_id,
     if (cmd_it == print_obj.end() || !cmd_it->second.is_string()) return;
     if (cmd_it->second.as_string() != "project_file") return;
 
-    // Confirm err_code == 84033543
     auto err_it = print_obj.find("err_code");
     if (err_it == print_obj.end()) return;
-    {
-        bool is_rejection = false;
-        if (err_it->second.is_number()) {
-            is_rejection = (err_it->second.as_int() == 84033543LL);
-        }
-        if (!is_rejection) return;
+    bool is_rejection = false;
+    bool is_cert_reject = false;
+    if (err_it->second.is_number()) {
+        const auto code = err_it->second.as_int();
+        is_rejection   = (code == 84033543LL);
+        is_cert_reject = (code == 84033547LL);
     }
 
-    // Extract task_id for deduplication.
+    // Extract task_id (both branches below key on it).
     std::string task_id;
     auto tid_it = print_obj.find("task_id");
     if (tid_it != print_obj.end() && tid_it->second.is_string())
         task_id = tid_it->second.as_string();
+
+    if (!is_rejection) {
+        // Reply to OUR locally signed rescue: the printer could not
+        // path-build the app cert (84033547), so the signed re-publish is
+        // dead too and the print would silently never start (issue #50).
+        // Second rung of the ladder: re-create the task with the PoP pair,
+        // the dispatch form this firmware accepted before the mytask_pop
+        // gate. Only for a task we actually rescued, and one-shot inside.
+        if (is_cert_reject && !task_id.empty()) {
+            bool rescued = false;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                rescued = rescued_tasks_.count(task_id) != 0;
+            }
+            if (rescued) {
+                OBN_INFO("rescue_cloud_project_file dev=%s task=%s: local "
+                         "signed rescue rejected (84033547); retrying the "
+                         "task with the PoP pair",
+                         dev_id.c_str(), task_id.c_str());
+                std::thread([this, dev_id, task_id]() {
+                    retry_cloud_task_with_pop(dev_id, task_id);
+                }).detach();
+            }
+        }
+        return;
+    }
 
     {
         std::lock_guard<std::mutex> lk(mu_);

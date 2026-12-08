@@ -818,11 +818,28 @@ bool apply_mytask_pop(std::map<std::string, std::string>& hdrs,
 bool should_retry_mytask_pop(int status_code, bool pop_attached)
 { return status_code == 403 && !pop_attached; }
 
+// A printer-side rejection our local re-sign rescue could not answer: the
+// printer replies 84033547 to the rescued frame because it cannot
+// path-build our app cert (missing intermediate CA, research/08.04), so the
+// print is dead unless the cloud re-creates the task with the PoP pair —
+// the dispatch form that firmware accepted before the mytask_pop gate
+// (issue #50, A1 mini fw 01.09.00.00). The guards keep the retry from
+// firing when it cannot help: the kept create params must match the
+// rejected task, the original dispatch must have omitted the pair (a
+// pair-carrying dispatch that failed would be repeated verbatim), the user
+// must not have forced mytask_pop=0, and the pair must be buildable (a
+// retry without signing material would create a second cleartext task the
+// printer rejects again).
+bool should_escalate_mytask_pop(bool params_match, bool pop_attached,
+                                bool cfg_forced_off, bool pop_material_ok)
+{ return params_match && !pop_attached && !cfg_forced_off && pop_material_ok; }
+
 int create_task(const std::string& api, const std::string& region,
                 const std::string& token,
                 const std::string& user_id,
                 const std::string& body, bool printer_secured,
                 std::string* out_task_id,
+                bool* out_pop_attached,
                 BBL::OnUpdateStatusFn update_fn)
 {
     // MakerWorld's /my/task endpoint is picky about amsMapping2 /
@@ -844,7 +861,7 @@ int create_task(const std::string& api, const std::string& region,
                  "BambuStudio; /my/task answers 403 for it (obn.conf "
                  "client_name, see research/06.06-cloud-rest.md)",
                  hdrs["X-BBL-Client-Name"].c_str());
-    const bool pop_attached = apply_mytask_pop(hdrs, region, printer_secured);
+    bool pop_attached = apply_mytask_pop(hdrs, region, printer_secured);
     req.headers   = std::move(hdrs);
     req.body      = body;
     req.timeout_s = 60;
@@ -861,7 +878,12 @@ int create_task(const std::string& api, const std::string& region,
         OBN_INFO("cloud_print: create_task got 403 without PoP headers; "
                  "retrying once with the proof-of-possession pair");
         resp = obn::http::perform(req);
+        pop_attached = true;
     }
+    // Final state of the pair on the wire (the 403 retry may have added it);
+    // callers keep it to decide whether a printer-side rejection could be
+    // retried with the pair (issue #50).
+    if (out_pop_attached) *out_pop_attached = pop_attached;
 
     // Hard-fail on any transport error or non-2xx: POST /my/task registers the
     // print with MakerWorld and, for cloud prints, is what actually authorizes
@@ -931,6 +953,10 @@ bool test_apply_mytask_pop(std::map<std::string, std::string>& hdrs,
     { return apply_mytask_pop(hdrs, region, printer_secured); }
 bool test_should_retry_mytask_pop(int status_code, bool pop_attached)
     { return should_retry_mytask_pop(status_code, pop_attached); }
+bool test_should_escalate_mytask_pop(bool params_match, bool pop_attached,
+                                     bool cfg_forced_off, bool pop_material_ok)
+    { return should_escalate_mytask_pop(params_match, pop_attached,
+                                        cfg_forced_off, pop_material_ok); }
 } // namespace cloud_print
 #endif
 
@@ -1121,12 +1147,24 @@ int Agent::run_cloud_print_job(const BBL::PrintParams& p,
     std::string task_body = build_task_body(p, info.project_id, info.model_id,
                                             info.profile_id, use_lan_channel);
     std::string task_id;
+    bool pop_attached = false;
     // PoP gate: secured firmware (Developer Mode off) needs the pair, the
     // cleartext-url readers must not get it (issue #23).
     const bool printer_secured = !developer_mode_effective(p.dev_id);
     if (int rc = create_task(api, cloud_region(), token, uid, task_body,
-                             printer_secured, &task_id, update_fn);
+                             printer_secured, &task_id, &pop_attached,
+                             update_fn);
         rc != 0) return rc;
+    // Keep the params so a printer-side rejection our local rescue cannot
+    // answer can re-create this task with the pair (issue #50). Stashed
+    // immediately: the rejection frame can arrive within ~40 ms of task
+    // creation, well before this function returns.
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        pending_cloud_task_ = PendingCloudTask{p.dev_id, api, cloud_region(),
+                                               token, uid, task_body, task_id,
+                                               pop_attached};
+    }
 
 
     print_job::emit_finished_countdown(update_fn, cancel_fn);
@@ -1135,6 +1173,67 @@ int Agent::run_cloud_print_job(const BBL::PrintParams& p,
              slim ? "ftps (slim_cloud)" : use_lan_channel ? "ftps+s3" : "s3",
              redact_url(project_url).c_str());
     return 0;
+}
+
+// Second rung of the issue #50 ladder: the local signed rescue of an
+// unsigned cloud dispatch was itself rejected (printer answered 84033547,
+// it cannot path-build our app cert), so re-create the cloud task with the
+// PoP pair attached. The cloud then field-encrypts and signs the dispatch
+// itself — the exact form this firmware accepted before the mytask_pop gate
+// (pre-gate sessions of issue #50's reporter print fine), and a form whose
+// trust chain is the printer's, not ours. One-shot: the kept params are
+// consumed here, so a second rejection of the retry (or a second 547) falls
+// back to the existing behaviour instead of looping. Runs on a detached
+// thread from rescue_cloud_project_file(); only ever called there.
+void Agent::retry_cloud_task_with_pop(const std::string& dev_id,
+                                      const std::string& task_id)
+{
+    PendingCloudTask t;
+    bool params_match = false;
+    bool pop_attached = true; // no kept params -> guard fails
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        params_match = !pending_cloud_task_.dev_id.empty() &&
+                       pending_cloud_task_.dev_id == dev_id &&
+                       pending_cloud_task_.task_id == task_id;
+        if (params_match) {
+            t = pending_cloud_task_;
+            pop_attached = pending_cloud_task_.pop_attached;
+            pending_cloud_task_ = PendingCloudTask{}; // consume: one-shot
+        }
+    }
+    const auto& cfg = obn::config::current();
+    const bool cfg_forced_off = cfg.mytask_pop_set && !cfg.mytask_pop;
+    std::map<std::string, std::string> probe;
+    const bool material_ok = obn::signing::add_pop_headers(probe);
+    if (!should_escalate_mytask_pop(params_match, pop_attached,
+                                    cfg_forced_off, material_ok)) {
+        OBN_INFO("cloud_print: retry_with_pop dev=%s task=%s: skipped "
+                 "(params_match=%d pop_attached=%d mytask_pop_forced_off=%d "
+                 "pair_buildable=%d)",
+                 dev_id.c_str(), task_id.c_str(), params_match, pop_attached,
+                 cfg_forced_off, material_ok);
+        return;
+    }
+
+    OBN_INFO("cloud_print: retry_with_pop dev=%s task=%s: local rescue "
+             "rejected (84033547); re-creating the task with the PoP pair",
+             dev_id.c_str(), task_id.c_str());
+    std::string new_task_id;
+    bool new_pop = false;
+    // printer_secured=true: with no explicit mytask_pop the pair goes on,
+    // which is the point; an explicit 0 was filtered by cfg_forced_off.
+    if (int rc = create_task(t.api, t.region, t.token, t.uid, t.body,
+                             /*printer_secured=*/true, &new_task_id, &new_pop,
+                             /*update_fn=*/nullptr);
+        rc != 0) {
+        OBN_WARN("cloud_print: retry_with_pop dev=%s: create_task failed "
+                 "rc=%d; print stays dead", dev_id.c_str(), rc);
+        return;
+    }
+    OBN_INFO("cloud_print: retry_with_pop dev=%s: task_id=%s pair=%d "
+             "dispatched by the cloud",
+             dev_id.c_str(), new_task_id.c_str(), new_pop);
 }
 
 } // namespace obn

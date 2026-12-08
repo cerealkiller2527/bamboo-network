@@ -36,6 +36,9 @@ namespace obn::cloud_print {
     bool test_apply_mytask_pop(std::map<std::string, std::string>& hdrs,
                                const std::string& region, bool printer_secured);
     bool test_should_retry_mytask_pop(int status_code, bool pop_attached);
+    bool test_should_escalate_mytask_pop(bool params_match, bool pop_attached,
+                                         bool cfg_forced_off,
+                                         bool pop_material_ok);
 }
 
 static int fail_count = 0;
@@ -1061,6 +1064,31 @@ static void test_should_retry_mytask_pop_decision()
     CHECK(!obn::cloud_print::test_should_retry_mytask_pop(500, false));
 }
 
+static void test_should_escalate_mytask_pop_decision()
+{
+    // Issue #50: printer answered our locally signed rescue with 84033547,
+    // so the only remaining dispatch form is the cloud task re-created with
+    // the PoP pair. Exactly one combination earns that retry.
+    CHECK(obn::cloud_print::test_should_escalate_mytask_pop(
+        /*params_match=*/true, /*pop_attached=*/false,
+        /*cfg_forced_off=*/false, /*pop_material_ok=*/true));
+    // Original dispatch already carried the pair: re-creating would repeat
+    // the exact request the printer rejected.
+    CHECK(!obn::cloud_print::test_should_escalate_mytask_pop(
+        true, true, false, true));
+    // Kept params do not match this task (another print overwrote them, or
+    // the retry already ran): one-shot, no second attempt.
+    CHECK(!obn::cloud_print::test_should_escalate_mytask_pop(
+        false, false, false, true));
+    // User forced mytask_pop=0: respect the explicit cleartext choice.
+    CHECK(!obn::cloud_print::test_should_escalate_mytask_pop(
+        true, false, true, true));
+    // No usable signing material: a "retry" would create a second cleartext
+    // task the printer rejects again.
+    CHECK(!obn::cloud_print::test_should_escalate_mytask_pop(
+        true, false, false, false));
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -1265,6 +1293,7 @@ int main()
     test_mytask_pop_on_with_material_attaches_pair();
     test_mytask_pop_auto_on_everywhere();
     test_should_retry_mytask_pop_decision();
+    test_should_escalate_mytask_pop_decision();
     test_platform_for_leaf_pem();
     test_cloud_platform_headers();
 
