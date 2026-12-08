@@ -94,6 +94,15 @@ std::mutex g_submit_mu;
 std::map<std::string, LaneEntry> g_print_lanes; // device_id -> lane
 std::map<std::string, JobEvidence> g_job_evidence; // idempotency key -> evidence
 
+// The last print dispatched to each device, until claim_rescue uses it up.
+// Apart from the lane: a printer sitting at FINISH releases that at once.
+struct SentPrint {
+    std::string       tag;
+    Clock::time_point at;
+};
+constexpr std::chrono::minutes kRescueWindow{5};
+std::map<std::string, SentPrint> g_sent_prints; // device_id -> print
+
 #ifdef OBN_TESTING
 // Test seams (queue_api.hpp): inject session/config for the receipt
 // store and suppress worker dispatch. Absent from production builds.
@@ -1929,7 +1938,8 @@ bool build_print_params(const SubmitCommand& sc, Agent* a, BBL::PrintParams* p,
 int run_print_job(Agent* a, const BBL::PrintParams& p)
 {
     BBL::OnUpdateStatusFn ub = [](int, int, std::string) {};
-    BBL::WasCancelledFn   cb = [] { return false; };
+    // An upload can take minutes: stop if the printer is taken meanwhile.
+    BBL::WasCancelledFn   cb = [dev = p.dev_id] { return !ready_for_print(dev); };
     using CPM = obn::config::CloudPrintMode;
     const CPM mode = obn::config::current().cloud_print;
     if (mode == CPM::LanOnly)
@@ -2461,6 +2471,7 @@ void worker_print(std::string key, SubmitCommand sc, std::string epoch)
         // here the printer's frames describe this receipt's job.
         g_job_evidence[key] = JobEvidence{sc.device_id, rec_str(rec, "jid"),
                                           "", "", "", "", 0};
+        g_sent_prints[sc.device_id] = SentPrint{sc.task_tag, Clock::now()};
     }
 
     const int rc = run_print_job(a, p);
@@ -2991,6 +3002,24 @@ std::int32_t call_v1(const char* request_utf8, std::uint32_t request_bytes,
     return 0;
 }
 
+bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
+                  Clock::time_point now)
+{
+    std::lock_guard<std::mutex> lk(g_submit_mu);
+    const auto it = g_sent_prints.find(dev_id);
+    if (it == g_sent_prints.end() || it->second.tag != subtask_name ||
+        now - it->second.at > kRescueWindow)
+        return false;
+    g_sent_prints.erase(it);
+    return true;
+}
+
+bool ready_for_print(const std::string& dev_id)
+{
+    const DeviceSnap s = snapshot_device(dev_id);
+    return s.have_frame && s.age_ms <= kFreshFrameMs.count() && !s.busy;
+}
+
 void free_v1(char* response_utf8)
 {
     std::free(response_utf8);
@@ -3042,6 +3071,7 @@ void test_mark_dispatched(const std::string& device_id, const std::string& key)
     it->second.confirmed  = true;
     g_job_evidence[key] = JobEvidence{device_id, rec_str(rec, "jid"),
                                       "", "", "", "", 0};
+    g_sent_prints[device_id] = SentPrint{rec_str(rec, "tag"), Clock::now()};
 }
 
 // Mapping builders without a live Agent: parse a full print command

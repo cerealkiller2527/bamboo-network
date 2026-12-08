@@ -374,6 +374,9 @@ public:
     // call repeatedly, subsequent calls are no-ops while already
     // connected. Returns BAMBU_NETWORK_* code.
     int  connect_cloud();
+    // The command to send again when a report refuses our own print, else "".
+    static std::string refused_print_to_resend(const std::string& dev_id,
+                                               const std::string& json);
 #ifdef OBN_TESTING
     // Exercise the real session callbacks without credentials or a broker.
     BBL::OnMessageFn test_cloud_message_callback()
@@ -677,9 +680,6 @@ private:
     std::map<std::string, std::chrono::steady_clock::time_point>
                                                 liveview_prepared_at_;
     std::condition_variable                     tutk_ready_cv_;
-
-    // task_ids for which we already re-dispatched a rescued project_file.
-    std::set<std::string>                       rescued_tasks_;
 
     void rescue_cloud_project_file(const std::string& dev_id,
                                    const std::string& json);

@@ -7,6 +7,7 @@
 // command.get / job.get operations backed by the durable receipt store
 // (docs/queue-api-v1-stage3/).
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -27,6 +28,16 @@ void note_session_changed(const char* reason);
 // Authorized device inventory from the cloud /user/print or /user/bind
 // response body (abi_http.cpp calls this after a successful fetch).
 void note_devices_from_cloud(const std::string& raw_body);
+
+// True once for a print this process dispatched to `dev_id` in the last
+// 5 minutes, matched by the name it was sent with. The agent re-sends a
+// refused project_file only then: never someone else's print.
+bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
+                  std::chrono::steady_clock::time_point now =
+                      std::chrono::steady_clock::now());
+
+// Fresh status and not busy: a print may (still) be started there.
+bool ready_for_print(const std::string& dev_id);
 
 // C ABI bodies behind obn_queue_call_v1 / obn_queue_free_v1 (abi_queue.cpp).
 std::int32_t call_v1(const char* request_utf8, std::uint32_t request_bytes,

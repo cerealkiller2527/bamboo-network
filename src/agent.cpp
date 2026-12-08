@@ -1573,51 +1573,51 @@ void Agent::maybe_install_app_cert(const std::string& dev_id)
 // runs maybe_sign (encrypts url->url_enc, param->param_enc, RSA-signs header).
 // The printer then receives the same cloud-dispatched command — same S3 GET URL,
 // same AMS mapping — but now signed by the trusted slicer key, and executes it.
-void Agent::rescue_cloud_project_file(const std::string& dev_id,
-                                       const std::string& json)
+// Only for a print this process sent through the queue API (claim_rescue).
+// refused_print_to_resend picks the command out, "" when there is none.
+std::string Agent::refused_print_to_resend(const std::string& dev_id,
+                                           const std::string& json)
 {
     // Fast prefilter: must contain both the command and the rejection code.
-    if (json.find("\"project_file\"") == std::string::npos) return;
-    if (json.find("84033543") == std::string::npos) return;
+    if (json.find("\"project_file\"") == std::string::npos) return "";
+    if (json.find("84033543") == std::string::npos) return "";
 
     auto root = obn::json::parse(json);
-    if (!root) return;
+    if (!root) return "";
     const obn::json::Value& print_val = root->find("print");
-    if (print_val.kind() != obn::json::Value::Kind::Object) return;
+    if (print_val.kind() != obn::json::Value::Kind::Object) return "";
 
     obn::json::Object print_obj = print_val.as_object();
 
     // Confirm command == "project_file"
     auto cmd_it = print_obj.find("command");
-    if (cmd_it == print_obj.end() || !cmd_it->second.is_string()) return;
-    if (cmd_it->second.as_string() != "project_file") return;
+    if (cmd_it == print_obj.end() || !cmd_it->second.is_string()) return "";
+    if (cmd_it->second.as_string() != "project_file") return "";
 
     // Confirm err_code == 84033543
     auto err_it = print_obj.find("err_code");
-    if (err_it == print_obj.end()) return;
+    if (err_it == print_obj.end()) return "";
     {
         bool is_rejection = false;
         if (err_it->second.is_number()) {
             is_rejection = (err_it->second.as_int() == 84033543LL);
         }
-        if (!is_rejection) return;
+        if (!is_rejection) return "";
     }
 
-    // Extract task_id for deduplication.
-    std::string task_id;
-    auto tid_it = print_obj.find("task_id");
-    if (tid_it != print_obj.end() && tid_it->second.is_string())
-        task_id = tid_it->second.as_string();
+    auto text = [&](const char* k) {
+        auto it = print_obj.find(k);
+        return it != print_obj.end() && it->second.is_string() ? it->second.as_string()
+                                                               : std::string();
+    };
+    const std::string task_id = text("task_id");
 
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (!task_id.empty()) {
-            if (!rescued_tasks_.insert(task_id).second) {
-                OBN_DEBUG("rescue_cloud_project_file dev=%s task=%s: already rescued, skip",
-                          dev_id.c_str(), task_id.c_str());
-                return;
-            }
-        }
+    // Anyone's refused print on this printer shows up here. Only our own is
+    // ours to send again, and only once.
+    if (!obn::queue::claim_rescue(dev_id, text("subtask_name"))) {
+        OBN_WARN("rescue_cloud_project_file dev=%s task=%s: not a print we just sent, left alone",
+                 dev_id.c_str(), task_id.c_str());
+        return "";
     }
 
     OBN_INFO("rescue_cloud_project_file dev=%s task=%s: intercepting unsigned rejection",
@@ -1630,7 +1630,14 @@ void Agent::rescue_cloud_project_file(const std::string& dev_id,
     // Reconstruct: {"print": {...}}
     obn::json::Object new_root;
     new_root["print"] = obn::json::Value(std::move(print_obj));
-    const std::string req_json = obn::json::Value(std::move(new_root)).dump();
+    return obn::json::Value(std::move(new_root)).dump();
+}
+
+void Agent::rescue_cloud_project_file(const std::string& dev_id,
+                                       const std::string& json)
+{
+    const std::string req_json = refused_print_to_resend(dev_id, json);
+    if (req_json.empty()) return;
 
     // Fire on background thread so we don't block the MQTT receive callback.
     std::string dev_id_copy = dev_id;

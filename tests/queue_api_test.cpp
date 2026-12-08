@@ -7,6 +7,7 @@
 // ctest WORKING_DIRECTORY (tests/fixtures, D-08).
 
 #include "obn/obn_queue_api_v1.h"
+#include "obn/agent.hpp"
 #include "obn/queue_api.hpp"
 #include "obn/json_lite.hpp"
 #include "obn/os_compat.hpp"
@@ -1318,6 +1319,71 @@ static void test_job_correlation()
     fs::remove_all(cdir, ec);
 }
 
+// ---------------------------------------------------------------------------
+// A refused project_file is re-sent only for our own recent print, once; and
+// a print only goes on while its printer is free.
+// ---------------------------------------------------------------------------
+static void test_rescue_claim()
+{
+    namespace fs = std::filesystem;
+    const fs::path cdir = fs::temp_directory_path() / "obn_queue_rescue_test";
+    std::error_code ec;
+    fs::remove_all(cdir, ec);
+    fs::create_directories(cdir, ec);
+
+    const std::string kDevR = "01P00C490800271";
+    auto frame = [&](const char* gcode) {
+        obn::queue::ingest_frame(kDevR,
+            "{\"print\":{\"command\":\"push_status\",\"msg\":1,\"gcode_state\":\"" +
+            std::string(gcode) + "\"}}");
+    };
+    CHECK(!obn::queue::ready_for_print(kDevR)); // never seen
+    frame("FINISH");
+    CHECK(obn::queue::ready_for_print(kDevR));
+
+    obn::queue::test_set_command_session("u_queue_rescue", cdir.string());
+    obn::queue::test_set_dispatch_enabled(false);
+    Envelope e = call(req("capabilities", "", "q6"));
+    const std::string scope = e.v.find("result.submission.scope").as_string();
+    auto send = [&](const std::string& key, const char* tag) {
+        e = call(client_op(
+            "command.submit",
+            ",\"params\":{\"submission_scope\":\"" + scope +
+                "\",\"idempotency_key\":\"" + key + "\",\"command\":" +
+                print_cmd(kDevR, "C:/none.gcode", std::string(64, '0'), tag) + "}"));
+        CHECK(ok(e));
+    };
+
+    send("stage3-rescue-key-01", "PB-1");
+    CHECK(!obn::queue::claim_rescue(kDevR, "PB-1")); // accepted, not sent yet
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-01");
+    frame("FINISH"); // the last print's state; releases the lane, not the claim
+    CHECK(!obn::queue::claim_rescue("01P00C490800270", "PB-1"));
+    auto refused = [&](const std::string& name) { // the printer's report of a refused print
+        return obn::Agent::refused_print_to_resend(kDevR,
+            "{\"print\":{\"command\":\"project_file\",\"err_code\":84033543,"
+            "\"task_id\":\"9\",\"subtask_name\":\"" + name + "\"}}");
+    };
+    CHECK(refused("benchy").empty()); // a teammate's
+    CHECK(refused("").empty());
+    const std::string again = refused("PB-1");
+    CHECK(again.find("\"PB-1\"") != std::string::npos);
+    CHECK(again.find("err_code") == std::string::npos);
+    CHECK(refused("PB-1").empty()); // once
+
+    send("stage3-rescue-key-02", "PB-2");
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-02");
+    const auto late = std::chrono::steady_clock::now() + std::chrono::minutes(6);
+    CHECK(!obn::queue::claim_rescue(kDevR, "PB-2", late));
+
+    frame("RUNNING");
+    CHECK(!obn::queue::ready_for_print(kDevR));
+
+    obn::queue::test_clear_command_session();
+    obn::queue::test_set_dispatch_enabled(true);
+    fs::remove_all(cdir, ec);
+}
+
 int main()
 {
     test_validation();
@@ -1330,6 +1396,7 @@ int main()
     test_mapping_outputs();
     test_commands();
     test_job_correlation();
+    test_rescue_claim();
 
     if (fail_count) {
         std::fprintf(stderr, "%d check(s) failed\n", fail_count);

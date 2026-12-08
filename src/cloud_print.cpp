@@ -1115,7 +1115,9 @@ int Agent::run_cloud_print_job(const BBL::PrintParams& p,
 
     // -------------------------------------------------------------
     // POST /my/task — cloud dispatches the print (no plugin MQTT).
+    // Last chance to stop: after it the print starts by itself.
     // -------------------------------------------------------------
+    if (cancel_fn && cancel_fn()) return BAMBU_NETWORK_ERR_CANCELED;
     if (update_fn) update_fn(BBL::PrintingStageSending, 0, "");
 
     std::string task_body = build_task_body(p, info.project_id, info.model_id,
