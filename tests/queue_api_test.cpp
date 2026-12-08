@@ -8,18 +8,31 @@
 
 #include "obn/obn_queue_api_v1.h"
 #include "obn/agent.hpp"
+#include "obn/config.hpp"
 #include "obn/queue_api.hpp"
 #include "obn/json_lite.hpp"
 #include "obn/os_compat.hpp"
 
+#include <openssl/evp.h>
+
+#ifndef _WIN32
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 static int fail_count = 0;
@@ -1340,6 +1353,11 @@ static void test_rescue_claim()
     CHECK(!obn::queue::ready_for_print(kDevR)); // never seen
     frame("FINISH");
     CHECK(obn::queue::ready_for_print(kDevR));
+    frame("SOMETHING_NEW");
+    CHECK(!obn::queue::ready_for_print(kDevR)); // not known to be idle
+    frame("FINISH");
+    const auto quiet = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    CHECK(!obn::queue::ready_for_print(kDevR, quiet)); // frames stopped
 
     obn::queue::test_set_command_session("u_queue_rescue", cdir.string());
     obn::queue::test_set_dispatch_enabled(false);
@@ -1384,6 +1402,219 @@ static void test_rescue_claim()
     fs::remove_all(cdir, ec);
 }
 
+#ifndef _WIN32
+// ---------------------------------------------------------------------------
+// The real print worker against a local HTTP server that plays the cloud: the
+// task may only be created while the printer is known to be free.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct FakeCloud {
+    int                      listen_fd = -1;
+    int                      port      = 0;
+    std::thread              thread;
+    std::function<void()>    during_upload; // main file PUT, half received
+    std::function<void()>    during_patch;  // the last call before /my/task
+    std::vector<std::string> calls;         // read after stop()
+
+    FakeCloud()
+    {
+        listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len        = sizeof(addr);
+        CHECK(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), len) == 0);
+        CHECK(::listen(listen_fd, 8) == 0);
+        ::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &len);
+        port = ntohs(addr.sin_port);
+    }
+
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+
+    void start()
+    {
+        thread = std::thread([this] {
+            for (;;) {
+                const int fd = ::accept(listen_fd, nullptr, nullptr);
+                if (fd < 0) return;
+                const bool more = serve(fd);
+                ::close(fd);
+                if (!more) return;
+            }
+        });
+    }
+
+    void stop()
+    {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port        = htons(static_cast<std::uint16_t>(port));
+        CHECK(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        const char quit[] = "QUIT / HTTP/1.1\r\n\r\n";
+        CHECK(::send(fd, quit, sizeof(quit) - 1, 0) > 0);
+        thread.join();
+        ::close(fd);
+        ::close(listen_fd);
+    }
+
+    bool serve(int fd)
+    {
+        std::string in;
+        char        buf[16384];
+        std::size_t head = std::string::npos;
+        while ((head = in.find("\r\n\r\n")) == std::string::npos) {
+            const auto n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0) return true;
+            in.append(buf, static_cast<std::size_t>(n));
+        }
+        const std::string call = in.substr(0, in.find(' ', in.find(' ') + 1));
+        if (call == "QUIT /") return false;
+        calls.push_back(call);
+
+        std::size_t body = 0;
+        const auto  cl   = in.find("Content-Length: ");
+        if (cl < head) body = std::stoul(in.substr(cl + 16));
+        std::size_t got    = in.size() - head - 4;
+        bool        hooked = call != "PUT /s3/main" || !during_upload;
+        while (got < body) {
+            if (!hooked && got >= body / 2) {
+                hooked = true;
+                during_upload();
+            }
+            const auto n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0) return true; // the upload was stopped
+            got += static_cast<std::size_t>(n);
+        }
+        if (call.rfind("PATCH ", 0) == 0 && during_patch) during_patch();
+
+        std::string out = "{}";
+        if (call == "POST /v1/iot-service/api/user/project")
+            out = "{\"project_id\":\"p1\",\"model_id\":\"m1\",\"profile_id\":\"f1\","
+                  "\"upload_ticket\":\"t1\",\"upload_url\":\"" + url() + "/s3/config\"}";
+        else if (call.rfind("GET /v1/iot-service/api/user/notification", 0) == 0)
+            out = "{\"message\":\"success\"}";
+        else if (call.rfind("GET /v1/iot-service/api/user/upload", 0) == 0)
+            out = "{\"urls\":[{\"url\":\"" + url() + "/s3/main\"}]}";
+        else if (call == "POST /v1/user-service/my/task")
+            out = "{\"id\":\"77\"}";
+        const std::string resp =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+            "Content-Length: " + std::to_string(out.size()) + "\r\n\r\n" + out;
+        ::send(fd, resp.data(), resp.size(), 0);
+        return true;
+    }
+
+    int count(const std::string& call) const
+    {
+        return static_cast<int>(std::count(calls.begin(), calls.end(), call));
+    }
+};
+
+} // namespace
+
+static void test_recheck_before_task()
+{
+    namespace fs = std::filesystem;
+    const std::string kDevT = "01P00C490800272";
+    const std::string kTask = "POST /v1/user-service/my/task";
+    // 4 MB, so the upload is still going when the server is half way.
+    const std::string gcode(4 * 1024 * 1024, 'G');
+    unsigned char     md[32];
+    unsigned          mdn = 0;
+    EVP_Digest(gcode.data(), gcode.size(), md, &mdn, EVP_sha256(), nullptr);
+    std::string sha;
+    for (unsigned i = 0; i < mdn; ++i) {
+        char hex[3];
+        std::snprintf(hex, sizeof(hex), "%02x", md[i]);
+        sha += hex;
+    }
+
+    auto push = [&](obn::Agent& a, const std::string& fields) {
+        a.test_cloud_message_callback()(
+            kDevT, "{\"print\":{\"command\":\"push_status\",\"msg\":1," + fields + "}}");
+    };
+    auto finish  = [&](obn::Agent& a) { push(a, "\"gcode_state\":\"FINISH\""); };
+    auto running = [&](obn::Agent& a) { push(a, "\"gcode_state\":\"RUNNING\""); };
+    auto drop    = [](obn::Agent& a) { a.test_cloud_connected_callback()(1, 7, "lost"); };
+    auto back    = [](obn::Agent& a) { a.test_cloud_connected_callback()(0, 0, "ok"); };
+
+    using Hook = std::function<void(obn::Agent&)>;
+    struct Case {
+        const char* name;
+        Hook        upload, patch;
+        bool        starts;
+    };
+    const Case cases[] = {
+        {"free all the way", finish, finish, true},
+        {"taken mid-upload", running, nullptr, false},
+        {"taken after the upload", nullptr, running, false},
+        // The last state seen is FINISH in all of these.
+        {"dropped mid-upload", drop, nullptr, false},
+        {"dropped after the upload", nullptr, drop, false},
+        {"back, but only a diff so far", nullptr,
+         [&](obn::Agent& a) { drop(a); back(a); push(a, "\"wifi_signal\":\"-50dBm\""); }, false},
+        {"back and reported free", nullptr,
+         [&](obn::Agent& a) { drop(a); back(a); finish(a); }, true},
+    };
+
+    int n = 0;
+    for (const Case& c : cases) {
+        const int      before = fail_count;
+        const fs::path dir = fs::temp_directory_path() / "obn_queue_recheck_test";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        const std::string file = (dir / "plate.gcode.3mf").string();
+        std::ofstream(file, std::ios::binary) << gcode;
+
+        FakeCloud cloud;
+        std::ofstream(dir / "obn.conf") << "cloud_global_api_host = " << cloud.url()
+                                        << "\ncloud_print = cloud_only\nblock_cloud = 0\n";
+        {
+            obn::Agent a(dir.string());
+            a.set_config_dir(dir.string());
+            CHECK(obn::config::current().cloud_global_api_host == cloud.url());
+            CHECK(a.apply_login_info("{\"data\":{\"token\":\"fake\",\"user\":"
+                                     "{\"uid\":\"u_recheck\",\"name\":\"t\"}}}") == 0);
+            if (c.upload) cloud.during_upload = [&] { c.upload(a); };
+            if (c.patch)  cloud.during_patch  = [&] { c.patch(a); };
+            cloud.start();
+            finish(a);
+
+            const std::string key = "recheck-before-task-" + std::to_string(++n);
+            Envelope e = call(req("capabilities", "", "q7"));
+            const std::string scope = e.v.find("result.submission.scope").as_string();
+            e = call(client_op("command.submit",
+                ",\"params\":{\"submission_scope\":\"" + scope +
+                    "\",\"idempotency_key\":\"" + key + "\",\"command\":" +
+                    print_cmd(kDevT, file, sha, "PB-7") + "}"));
+            CHECK(ok(e));
+            std::string state;
+            for (int i = 0; i < 200; ++i) {
+                e = call(client_op("command.get",
+                    ",\"params\":{\"submission_scope\":\"" + scope +
+                        "\",\"idempotency_key\":\"" + key + "\"}"));
+                state = e.v.find("result.state").as_string();
+                if (state != "accepted" && state != "working") break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            cloud.stop();
+            CHECK(cloud.count("PUT /s3/main") == 1); // it got as far as the upload
+            CHECK(cloud.count(kTask) == (c.starts ? 1 : 0));
+            CHECK(state == (c.starts ? "succeeded" : "unknown"));
+            CHECK(e.v.find("result.dispatch").as_string() ==
+                  (c.starts ? "confirmed" : "may_have_been_sent"));
+            finish(a); // frees the print lane for the next case
+        }
+        fs::remove_all(dir, ec);
+        if (fail_count != before) std::fprintf(stderr, "  in case: %s\n", c.name);
+    }
+}
+#endif
+
 int main()
 {
     test_validation();
@@ -1397,6 +1628,9 @@ int main()
     test_commands();
     test_job_correlation();
     test_rescue_claim();
+#ifndef _WIN32
+    test_recheck_before_task();
+#endif
 
     if (fail_count) {
         std::fprintf(stderr, "%d check(s) failed\n", fail_count);
