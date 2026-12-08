@@ -863,6 +863,11 @@ void TutkSession::Impl::handle_framed(const uint8_t* pkt, size_t n, FecReceiver&
     });
 }
 
+// How long to wait for the first video frame before repeating the login.
+// The A1 takes ~1.5-2 s to start its 1536x1080 MJPEG stream and closes the
+// session (18 04 12) when a second login arrives before that.
+constexpr int kFirstVideoWaitMs = 4000;
+
 // Pumps the session until leave() or a failure. Returns 0 after leave(),
 // negative when the session should be re-established.
 int TutkSession::Impl::receive(const TutkSessionParams& p)
@@ -903,7 +908,7 @@ int TutkSession::Impl::receive(const TutkSessionParams& p)
                 return -4;
             }
         } else if (frames == 0) {
-            if (now - last_retry >= std::chrono::milliseconds(1500)) {
+            if (now - last_retry >= std::chrono::milliseconds(retries == 0 ? kFirstVideoWaitMs : 1500)) {
                 if (++retries > 5) {
                     OBN_WARN("tutk: no video after %d login attempts", retries - 1);
                     return -1;
