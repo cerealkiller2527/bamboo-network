@@ -1254,6 +1254,11 @@ if(OBN_BUILD_TESTS AND NOT WIN32)
     target_include_directories(tutk_fec_test PRIVATE src/camera/tutk)
     add_test(NAME tutk_fec COMMAND tutk_fec_test)
 
+    # Hermetic unit test for the direct-then-relay path choice.
+    add_executable(tutk_path_test tests/tutk_path_test.cpp)
+    target_include_directories(tutk_path_test PRIVATE src/camera/tutk)
+    add_test(NAME tutk_path COMMAND tutk_path_test)
+
     # Hermetic unit test for obn::auth::Store persistence, specifically
     # the firmware_beta_open field (profile setting.isFirmwareBetaOpen)
     # and backwards compatibility loading old JSON files without that field.

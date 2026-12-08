@@ -83,10 +83,13 @@ int iotc_lan_connect(const char* uid_upper, const char* authkey, int timeout_ms,
 // JOIN the master for region_str ("cn", "eu", "us"), rendezvous with the
 // printer and adopt its P2P address; if the printer is off-LAN, punch through
 // with authkey or fall back to the relay. relay_id is the relay subdomain
-// (its first 16 characters are used). Returns 0 on success, -1 on failure.
+// (its first 16 characters are used). relay_only skips the printer's direct
+// rendezvous and the punch and takes the first relay offer (the fallback
+// after the direct path failed). Returns 0 on success, -1 on failure.
 int iotc_relay_connect(const char* uid_upper, const char* relay_id,
                        const char* region_str, const char* authkey,
-                       IotcConn* out, const IotcCancel& cancelled = {});
+                       IotcConn* out, const IotcCancel& cancelled = {},
+                       bool relay_only = false);
 
 // DTLS-PSK handshake. The PSK is derived from passwd (the URL's "passwd"
 // value); account is the identity suffix ("admin"). Returns 0 on success.

@@ -1,4 +1,5 @@
 #include "TutkSession.hpp"
+#include "PathChoice.hpp"
 #include "Fec.hpp"
 #include "IotcProtocol.hpp"
 
@@ -446,6 +447,13 @@ struct TutkSession::Impl {
     uint32_t          login_nonce   = 0;
     LinkState         link;
     Clock::time_point started;
+    PathChooser       paths;
+    int               last_frames  = 0;
+
+    TutkPath current_path() const
+    {
+        return conn.is_lan ? TutkPath::Lan : conn.is_relay ? TutkPath::Relay : TutkPath::Direct;
+    }
 
     Impl() { conn.sock = -1; }
 
@@ -653,7 +661,8 @@ int TutkSession::Impl::open_path(const TutkSessionParams& p)
     if (!lan_done.load() || lan_rc != 0) {
         relay_rc = iotc_relay_connect(p.uid.c_str(), p.relay_id.c_str(), p.region.c_str(),
                                       p.authkey.c_str(), &relay,
-                                      [&] { return relay_stop.load() || !joined.load(); });
+                                      [&] { return relay_stop.load() || !joined.load(); },
+                                      paths.want_relay());
         if (relay_rc == 0) lan_stop.store(true);
     }
     lan_thread.join();
@@ -678,17 +687,18 @@ int TutkSession::Impl::connect(const TutkSessionParams& p)
     ready.store(false);
 
     for (int attempt = 1; attempt <= 3 && joined.load(); ++attempt) {
-        const char* path = "lan";
         if (open_path(p) != 0) {
-            OBN_WARN("tutk: printer unreachable over LAN and relay (attempt %d/3)", attempt);
+            OBN_WARN("tutk: printer unreachable over LAN and relay (attempt %d/3); %s",
+                     attempt, paths.on_open_failure());
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
         }
-        if (!conn.is_lan) path = conn.is_relay ? "relay" : "p2p";
+        const char* path = tutk_path_name(current_path());
         OBN_INFO("tutk: connected via %s (attempt %d/3)", path, attempt);
 
         if (iotc_dtls_handshake(&conn, p.passwd.c_str(), kAccount) != 0) {
-            OBN_WARN("tutk: DTLS handshake failed (attempt %d/3)", attempt);
+            OBN_WARN("tutk: DTLS handshake failed (attempt %d/3); %s", attempt,
+                     paths.on_failure(current_path()));
             iotc_close(&conn);
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
@@ -822,7 +832,8 @@ void TutkSession::Impl::handle_legacy(const uint8_t* pkt, size_t n, LegacyAssemb
         key = is_jpeg(payload, len) ||
               (starts_with_start_code(payload, len) && h264_is_keyframe(payload, len));
 
-    if (++frames == 1) OBN_INFO("tutk: first video frame (%zu bytes)", len);
+    if (++frames == 1)
+        OBN_INFO("tutk: first video frame (%zu bytes) via %s", len, tutk_path_name(current_path()));
     deliver(payload, len, key);
 }
 
@@ -868,6 +879,10 @@ void TutkSession::Impl::handle_framed(const uint8_t* pkt, size_t n, FecReceiver&
 // session (18 04 12) when a second login arrives before that.
 constexpr int kFirstVideoWaitMs = 4000;
 
+// A direct (punched) session that has given no frame this long after the
+// login is dropped, and the next attempt asks for the relay (PathChoice.hpp).
+constexpr int kDirectNoVideoMs = 6500;
+
 // Pumps the session until leave() or a failure. Returns 0 after leave(),
 // negative when the session should be re-established.
 int TutkSession::Impl::receive(const TutkSessionParams& p)
@@ -885,9 +900,14 @@ int TutkSession::Impl::receive(const TutkSessionParams& p)
     std::vector<uint8_t> buf(65536);
 
     frames_q.any_frame = mode == Mode::Ctrl;
+    last_frames = 0;
+    const auto login_at = last_retry;
+    const bool direct   = current_path() == TutkPath::Direct;
     auto emit = [&](const uint8_t* data, size_t len, bool key) {
-        if (++frames == 1 && mode == Mode::Video)
-            OBN_INFO("tutk: first video frame (%zu bytes)", len);
+        last_frames = ++frames;
+        if (frames == 1 && mode == Mode::Video)
+            OBN_INFO("tutk: first video frame (%zu bytes) via %s", len,
+                     tutk_path_name(current_path()));
         deliver(data, len, key);
     };
 
@@ -908,6 +928,10 @@ int TutkSession::Impl::receive(const TutkSessionParams& p)
                 return -4;
             }
         } else if (frames == 0) {
+            if (direct && now - login_at >= std::chrono::milliseconds(kDirectNoVideoMs)) {
+                OBN_WARN("tutk: no video over the direct path within %d ms", kDirectNoVideoMs);
+                return -5;
+            }
             if (now - last_retry >= std::chrono::milliseconds(retries == 0 ? kFirstVideoWaitMs : 1500)) {
                 if (++retries > 5) {
                     OBN_WARN("tutk: no video after %d login attempts", retries - 1);
@@ -942,6 +966,7 @@ int TutkSession::Impl::receive(const TutkSessionParams& p)
 
         if (!framed) {
             handle_legacy(pkt, (size_t)n, legacy, ack_count, frames, start_triggers);
+            last_frames = frames;
             continue;
         }
 
@@ -980,8 +1005,12 @@ void TutkSession::Impl::run(const TutkSessionParams& p)
     for (int attempt = 1; attempt <= 5 && joined.load(); ++attempt) {
         const int rc = connect(p);
         if (rc == 0) {
+            const TutkPath used = current_path();
             if (receive(p) == 0) break;
-            OBN_WARN("tutk: reconnecting (%d/5)", attempt);
+            if (last_frames == 0 && mode == Mode::Video)
+                OBN_WARN("tutk: reconnecting (%d/5); %s", attempt, paths.on_failure(used));
+            else
+                OBN_WARN("tutk: reconnecting (%d/5)", attempt);
         } else if (rc == -2) {
             break;
         } else {
@@ -1007,6 +1036,7 @@ void TutkSession::join(const TutkSessionParams& params, FrameCallback cb, Mode m
     impl_->mode    = mode;
     impl_->started = Clock::now();
     impl_->framed  = true;
+    impl_->paths   = PathChooser{};
     {
         std::lock_guard<std::mutex> lk(impl_->ctrl_mu);
         impl_->ctrl_out.clear();

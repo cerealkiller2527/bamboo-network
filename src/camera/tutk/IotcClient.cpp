@@ -1673,6 +1673,7 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
                               struct sockaddr_in* peer_out,
                               uint32_t* tag_out,
                               bool* direct_out,
+                              bool relay_only,
                               const IotcCancel& cancelled)
 {
     if (!authkey || !authkey[0]) return false;
@@ -1757,11 +1758,13 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
             now - relay_offered_at >= std::chrono::milliseconds(kDirectPreferMs))
             return take_relay("no direct answer from the printer within the wait");
 
-        // If candidates are known, keep punching them periodically (~250ms)
+        // If candidates are known, keep punching them periodically (~250ms).
+        // relay_only: no punch, so the printer takes the session through the
+        // relay as when no candidate answers.
         if (num_candidates > 0) {
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_cand_punch).count() >= 250) {
                 last_cand_punch = now;
-                for (int c = 0; c < num_candidates; ++c) {
+                for (int c = 0; c < num_candidates && !relay_only; ++c) {
                     send_punch_to_candidate(sock, &candidates[c], uid_upper, session_token);
                 }
                 for (int s = 0; s < ns; ++s) {
@@ -1818,6 +1821,7 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
         if (resp[9] == 0x04 && resp[10] == 0x33 && n >= 44 &&
             memcmp(resp + 16, uid_upper, kUidLen) == 0 &&
             memcmp(resp + 36, session_token, 8) == 0) {
+            if (relay_only) continue;
             if (resp[8] == 0x01) {
                 send_ctrl0x33(sock, &src, uid_upper, session_token, 0x02);
                 continue;
@@ -1875,7 +1879,7 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
             for (int c = 0; c < num_candidates; ++c)
                 OBN_DEBUG("iotc rdv: candidate %d: %s:%u", c, inet_ntoa(candidates[c].sin_addr),
                           ntohs(candidates[c].sin_port));
-            for (int rep = 0; rep < 3; ++rep) {
+            for (int rep = 0; rep < 3 && !relay_only; ++rep) {
                 for (int c = 0; c < num_candidates; ++c) {
                     send_punch_to_candidate(sock, &candidates[c], uid_upper, session_token);
                 }
@@ -1897,6 +1901,8 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
             // Keep the freshest offer; the servers re-confirm while we punch.
             relay_src   = src;
             relay_tag_h = tag_h;
+            if (relay_only)
+                return take_relay("relay asked for: the direct path already failed for this request");
             if (num_candidates == 0 || kDirectPreferMs <= 0)
                 return take_relay("no printer candidates to punch");
             if (!relay_offered) {
@@ -1934,7 +1940,8 @@ static ssize_t recv_cancellable(obn::net::socket_t sock, uint8_t* buf, size_t le
 // JOIN + KNOCK×5 + receive 200B relay assignment + post-KNOCK.
 int iotc_relay_connect(const char* uid_upper, const char* relay_id,
                        const char* region_str, const char* authkey,
-                       IotcConn* out, const IotcCancel& cancelled)
+                       IotcConn* out, const IotcCancel& cancelled,
+                       bool relay_only)
 {
     if (!uid_upper || strlen(uid_upper) != kUidLen || !relay_id || !region_str || !out) return -1;
     if (!authkey) authkey = "";
@@ -2056,6 +2063,10 @@ int iotc_relay_connect(const char* uid_upper, const char* relay_id,
             OBN_WARN("iotc relay: unexpected msg type %02x%02x%02x (expected 02 06 12)", resp[8], resp[9], resp[10]);
             continue;
         }
+        if (relay_only) {
+            OBN_DEBUG("iotc relay: ignoring the printer's direct rendezvous (relay asked for)");
+            continue;
+        }
 
         if (n >= 192) {  // verify session_token echo at [188..191]
             if (resp[188] != session_token[0] || resp[189] != session_token[1] ||
@@ -2090,7 +2101,7 @@ int iotc_relay_connect(const char* uid_upper, const char* relay_id,
         OBN_DEBUG("iotc relay: no direct rendezvous; trying off-LAN candidate exchange");
         if (offlan_rendezvous(sock, master_reply, master_reply_len,
                               uid_upper, authkey, session_token, &peer_addr, &relay_tag,
-                              &punched, cancelled)) {
+                              &punched, relay_only, cancelled)) {
             got_assignment = true;
             char pip[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &peer_addr.sin_addr, pip, sizeof(pip));
@@ -2414,6 +2425,14 @@ int iotc_recv_app_data(IotcConn* rc,
             send_rdv_ack(rc->sock, &src, rc->uid_upper, rc->session_token, tag_h);
             OBN_TRACE("iotc relay-recv: re-ACKed 03 03 43 from relay (tag=%u)", tag_h);
             continue;
+        }
+
+        // Direct path: the printer closed the session (18 04 12, its answer
+        // to a close). Seen on the A1 when a second AV login came before its
+        // first frame; without this the client waited out its login retries.
+        if (!rc->is_relay && n == 24 && raw[8] == 0x18 && raw[9] == 0x04 && raw[10] == 0x12) {
+            OBN_WARN("iotc p2p-recv: printer closed the session (18 04 12)");
+            return -3;
         }
 
         // Relay notification: peer disconnected / channel closed (0x13 0x05 0x42)
