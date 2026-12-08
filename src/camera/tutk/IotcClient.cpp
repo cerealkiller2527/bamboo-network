@@ -1655,6 +1655,17 @@ static int send_rdv_ack(obn::net::socket_t sock, const struct sockaddr_in* dst,
 //   Client -> Server:      0c 03 24 (ack) -> server relay DTLS
 // Direct P2P: 02 06 12 or 01 04 33 / 02 04 33 directly from printer candidate.
 // Returns true if printer rendezvous or server relay pairing succeeds.
+//
+// A relay confirmation (03 03 43) usually arrives before the printer's punch
+// answer. Stock keeps punching and runs the session on the punched path when
+// the printer answers, even if a relay was confirmed (research/06.07-tutk.md
+// 6.7.2); a session started on the relay then gets no ServerHello. So once
+// the printer's candidates are known, a relay offer is held for up to
+// kDirectPreferMs while the punch goes on, and taken only if no direct answer
+// comes. Stock's punch completes ~0.64 s after the first packet. 0 restores
+// "first event wins".
+static constexpr int kDirectPreferMs = 3000;
+
 static bool offlan_rendezvous(obn::net::socket_t sock,
                               const uint8_t* master_reply, size_t reply_len,
                               const char* uid_upper, const char* authkey,
@@ -1711,12 +1722,40 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
     auto last_session_broadcast = start_time - std::chrono::seconds(1);
     auto last_cand_punch = start_time - std::chrono::seconds(1);
 
+    // Latest relay offer (03 03 43) held while waiting for a direct answer.
+    bool relay_offered = false;
+    struct sockaddr_in relay_src{};
+    uint32_t relay_tag_h = 0;
+    auto relay_offered_at = start_time;
+
+    auto take_relay = [&](const char* why) {
+        OBN_INFO("iotc rdv: path=relay via %s:%u tag=%u (%s)",
+                 inet_ntoa(relay_src.sin_addr), ntohs(relay_src.sin_port), relay_tag_h, why);
+        send_rdv_ack(sock, &relay_src, uid_upper, session_token, relay_tag_h);
+        send_rdv_ack(sock, &relay_src, uid_upper, session_token, relay_tag_h);
+
+        *peer_out = relay_src;
+        if (tag_out) *tag_out = relay_tag_h;
+
+        // Drain any stray packets remaining in socket queue from other servers
+        set_recv_timeout(sock, 10);
+        uint8_t drain_buf[1024];
+        struct sockaddr_in drain_src{};
+        socklen_t drain_len = sizeof(drain_src);
+        while (recvfrom(sock, drain_buf, sizeof(drain_buf), 0, (struct sockaddr*)&drain_src, &drain_len) > 0) {}
+        return true;
+    };
+
     while (std::chrono::steady_clock::now() < deadline) {
         if (cancelled && cancelled()) {
             OBN_DEBUG("iotc rdv: rendezvous cancelled");
             return false;
         }
         auto now = std::chrono::steady_clock::now();
+
+        if (relay_offered &&
+            now - relay_offered_at >= std::chrono::milliseconds(kDirectPreferMs))
+            return take_relay("no direct answer from the printer within the wait");
 
         // If candidates are known, keep punching them periodically (~250ms)
         if (num_candidates > 0) {
@@ -1790,6 +1829,12 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
             }
             OBN_INFO("iotc rdv: direct path to the printer at %s:%u",
                      inet_ntoa(src.sin_addr), ntohs(src.sin_port));
+            if (relay_offered)
+                OBN_INFO("iotc rdv: path=direct, relay offer dropped (printer answered %lld ms after it)",
+                         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - relay_offered_at).count());
+            else
+                OBN_INFO("iotc rdv: path=direct (printer answered before any relay offer)");
             *peer_out = src;
             if (tag_out) *tag_out = 0;
             *direct_out = true;
@@ -1849,23 +1894,23 @@ static bool offlan_rendezvous(obn::net::socket_t sock,
             uint32_t tag_h = le32toh(tag);
             OBN_INFO("iotc rdv: pairing confirmed 03 03 43 from %s:%u with tag=%u",
                      inet_ntoa(src.sin_addr), ntohs(src.sin_port), tag_h);
-            send_rdv_ack(sock, &src, uid_upper, session_token, tag_h);
-            send_rdv_ack(sock, &src, uid_upper, session_token, tag_h);
-
-            *peer_out = src;
-            if (tag_out) *tag_out = tag_h;
-
-            // Drain any stray packets remaining in socket queue from other servers
-            set_recv_timeout(sock, 10);
-            uint8_t drain_buf[1024];
-            struct sockaddr_in drain_src{};
-            socklen_t drain_len = sizeof(drain_src);
-            while (recvfrom(sock, drain_buf, sizeof(drain_buf), 0, (struct sockaddr*)&drain_src, &drain_len) > 0) {}
-
-            return true;
+            // Keep the freshest offer; the servers re-confirm while we punch.
+            relay_src   = src;
+            relay_tag_h = tag_h;
+            if (num_candidates == 0 || kDirectPreferMs <= 0)
+                return take_relay("no printer candidates to punch");
+            if (!relay_offered) {
+                relay_offered    = true;
+                relay_offered_at = now;
+                OBN_INFO("iotc rdv: relay offered; punching %d candidate(s) up to %d ms for a direct answer",
+                         num_candidates, kDirectPreferMs);
+            }
+            continue;
         }
     }
 
+    if (relay_offered)
+        return take_relay("rendezvous deadline reached");
     OBN_WARN("iotc rdv: rendezvous timed out after 15s");
     return false;
 }
