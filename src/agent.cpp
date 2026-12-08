@@ -2106,8 +2106,24 @@ std::string Agent::remote_camera_url(const std::string& dev_id)
 
     if (tt_resp.region.empty()) tt_resp.region = "us";
 
-    // Proactively send signed and encrypted prepare command so printer starts tutk_server
-    {
+    // The cloud answers the mint by pushing liveview.prepare to the printer;
+    // its tutk_server only accepts sessions once that went through. Stock
+    // hands the URL to Studio right after the prepare reply, so do the same.
+    //
+    // Every prepare the printer answers restarts tutk_server. Our own signed
+    // prepare used to go out on top of the cloud's, so a second restart
+    // landed ~0.1-1 s after the URL was handed over, in the middle of the
+    // session's JOIN (two "prepare succeed" per mint in the log). Ours now
+    // goes out only when the cloud's prepare got no reply within
+    // kCloudPrepareWait; an explicit unsigned rejection is still re-signed by
+    // rescue_cloud_liveview. kCloudPrepareWait = 0 restores "always send".
+    static constexpr std::chrono::milliseconds kCloudPrepareWait{3000};
+    bool ready = kCloudPrepareWait.count() > 0 &&
+                 wait_tutk_ready(serial, minted_at, kCloudPrepareWait);
+    if (ready) {
+        OBN_INFO("camera_url(remote): dev=%s cloud's liveview.prepare answered; "
+                 "not sending our own", serial.c_str());
+    } else {
         obn::json::Object lv_obj;
         lv_obj["command"]     = obn::json::Value(std::string("prepare"));
         lv_obj["sequence_id"] = obn::seq_json_value(obn::next_mqtt_seq_id());
@@ -2120,11 +2136,14 @@ std::string Agent::remote_camera_url(const std::string& dev_id)
         new_root["liveview"] = obn::json::Value(std::move(lv_obj));
         const std::string req_json = obn::json::Value(std::move(new_root)).dump();
 
-        OBN_INFO("camera_url(remote): dispatching liveview prepare for dev=%s uid=%s",
-                 serial.c_str(), tt_resp.uid.c_str());
+        OBN_INFO("camera_url(remote): no reply to the cloud's prepare within %lld ms; "
+                 "dispatching our own liveview prepare for dev=%s uid=%s",
+                 (long long)kCloudPrepareWait.count(), serial.c_str(), tt_resp.uid.c_str());
+        const auto own_sent_at = std::chrono::steady_clock::now();
         int rc = send_message(serial, req_json, /*qos=*/0);
         OBN_INFO("camera_url(remote): liveview prepare dev=%s rc=%d",
                  serial.c_str(), rc);
+        ready = wait_tutk_ready(serial, own_sent_at, std::chrono::seconds(5));
     }
 
     std::string turl = obn::camera::build_tutk_url(
@@ -2132,14 +2151,11 @@ std::string Agent::remote_camera_url(const std::string& dev_id)
     OBN_INFO("camera_url(remote): built tutk url for dev=%s uid=%.20s region=%s",
              serial.c_str(), tt_resp.uid.c_str(), tt_resp.region.c_str());
 
-    // The cloud answers the mint by pushing liveview.prepare to the printer;
-    // its tutk_server only accepts sessions once that went through. Stock
-    // hands the URL to Studio right after the prepare reply, so do the same.
-    if (wait_tutk_ready(serial, minted_at, std::chrono::seconds(5)))
+    if (ready)
         OBN_INFO("camera_url(remote): dev=%s ready for TUTK", serial.c_str());
     else
         OBN_WARN("camera_url(remote): dev=%s no liveview.prepare reply / tutk_server "
-                 "enable within 5s; returning the URL anyway", serial.c_str());
+                 "enable within the wait; returning the URL anyway", serial.c_str());
     return turl;
 }
 
