@@ -3537,6 +3537,53 @@ BBL::OnMessageFn Agent::make_cloud_message_callback()
     };
 }
 
+std::function<void(int, int, std::string)> Agent::make_cloud_connected_callback()
+{
+    return [this]
+        (int status, int reason, std::string /*msg*/)
+    {
+        OBN_INFO("cloud: server_connected status=%d reason=%d", status, reason);
+        if (status != 0) {
+            // Anyone may start a print while we can't see it, so the queue API
+            // must not trust the last state. LAN-fed printers are still live.
+            std::vector<std::string> lost;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                for (const auto& d : cloud_connected_devs_)
+                    if (!lan_report_priority_.count(d)) lost.push_back(d);
+            }
+            for (const auto& d : lost) obn::queue::note_disconnected(d);
+        }
+        BBL::OnServerConnectedFn on_server;
+        BBL::QueueOnMainFn       q;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            on_server = on_server_connected_;
+            q         = queue_on_main_;
+        }
+        if (on_server) {
+            auto invoke = [on_server, status, reason]() {
+                on_server(status, reason);
+            };
+            if (q) q(invoke); else invoke();
+        }
+        // CONNACK re-applies the whole subscription set, so this is where the
+        // devices Studio handed us before the connection came up become
+        // reachable. Ask them for a snapshot; on_printer_connected stays
+        // report-driven, so we never claim a powered-off printer is online.
+        if (status == 0) {
+            kickstart_cloud_status();
+        } else {
+            // A transport drop invalidates the broker-side subscriptions
+            // (CloudSession clears active_ too), and the status we hold may be
+            // minutes stale by the time we are back, so bootstrap again on the
+            // next CONNACK.
+            std::lock_guard<std::mutex> lk(mu_);
+            cloud_kickstarted_devs_.clear();
+        }
+    };
+}
+
 BBL::GetSubscribeFailureFn Agent::make_cloud_subscribe_failure_callback()
 {
     return [this](std::string dev_id) {
@@ -3614,38 +3661,7 @@ int Agent::connect_cloud()
     // disconnected, or stay null for the rest of the session when it was taken
     // before registration (#154). Read them under mu_ at the point of use and
     // invoke outside it, so a handler may re-enter the Agent.
-    auto on_connected_cb = [this]
-        (int status, int reason, std::string /*msg*/)
-    {
-        OBN_INFO("cloud: server_connected status=%d reason=%d", status, reason);
-        BBL::OnServerConnectedFn on_server;
-        BBL::QueueOnMainFn       q;
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            on_server = on_server_connected_;
-            q         = queue_on_main_;
-        }
-        if (on_server) {
-            auto invoke = [on_server, status, reason]() {
-                on_server(status, reason);
-            };
-            if (q) q(invoke); else invoke();
-        }
-        // CONNACK re-applies the whole subscription set, so this is where the
-        // devices Studio handed us before the connection came up become
-        // reachable. Ask them for a snapshot; on_printer_connected stays
-        // report-driven, so we never claim a powered-off printer is online.
-        if (status == 0) {
-            kickstart_cloud_status();
-        } else {
-            // A transport drop invalidates the broker-side subscriptions
-            // (CloudSession clears active_ too), and the status we hold may be
-            // minutes stale by the time we are back, so bootstrap again on the
-            // next CONNACK.
-            std::lock_guard<std::mutex> lk(mu_);
-            cloud_kickstarted_devs_.clear();
-        }
-    };
+    auto on_connected_cb = make_cloud_connected_callback();
 
     auto on_msg_cb = make_cloud_message_callback();
 

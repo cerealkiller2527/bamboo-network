@@ -36,8 +36,11 @@ bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
                   std::chrono::steady_clock::time_point now =
                       std::chrono::steady_clock::now());
 
-// Fresh status and not busy: a print may (still) be started there.
-bool ready_for_print(const std::string& dev_id);
+// Known to be idle, from a fresh frame on a live connection: a print may
+// (still) be started there. Offline, unknown or stale is a no.
+bool ready_for_print(const std::string& dev_id,
+                     std::chrono::steady_clock::time_point now =
+                         std::chrono::steady_clock::now());
 
 // C ABI bodies behind obn_queue_call_v1 / obn_queue_free_v1 (abi_queue.cpp).
 std::int32_t call_v1(const char* request_utf8, std::uint32_t request_bytes,

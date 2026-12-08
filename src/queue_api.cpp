@@ -369,6 +369,7 @@ struct DeviceState {
     json::Value        merged{json::Object{}};
     bool               online = false;
     std::uint64_t      conn_seq = 0;
+    std::uint64_t      state_seq = 0; // conn_seq that last reported gcode_state
     bool               has_frame = false;
     Clock::time_point  last_frame{};
     std::string        job_state; // last emitted job state; "" = none yet
@@ -949,11 +950,13 @@ void ingest_frame(const std::string& dev_id, const std::string& json_text)
         // Oversized telemetry is rejected, not normalized: keep the previous
         // cache and the fresh timestamp, but do not emit from it.
         d.merged = before;
+        d.state_seq = 0; // its gcode_state is lost too
         return;
     }
 
     const json::Value& merged_print = d.merged.find("print");
     const std::string  gcode = merged_print.find("gcode_state").as_string();
+    if (print_v.find("gcode_state").is_string()) d.state_seq = d.conn_seq;
 
     // Stage-3 correlation, then lane release (one g_submit_mu scope;
     // lock order: reg().mu then g_submit_mu). While the lane is
@@ -1120,6 +1123,10 @@ namespace { // dispatch internals
 // is seconds, so a two-minute-old frame means the printer is not
 // reporting (contract: stale_status before dispatch).
 constexpr std::chrono::milliseconds kFreshFrameMs{120000};
+
+// Tighter bound for ready_for_print, which has to notice a connection that
+// died silently. Frames come every ~2 s; the longest recorded gap is 11 s.
+constexpr std::chrono::milliseconds kReadyFrameMs{20000};
 
 // Opens the durable receipt store for the currently authorized account.
 // *err receives a contract error code ("signed_out" when no session,
@@ -1332,12 +1339,14 @@ struct DeviceSnap {
     bool          known = false;
     bool          have_frame = false;
     bool          busy = false;
+    bool          idle = false; // known to be, on a live connection
     long long     age_ms = 0;
     std::uint64_t conn_seq = 0;
     json::Value   print{json::Object{}};
 };
 
-DeviceSnap snapshot_device(const std::string& dev)
+DeviceSnap snapshot_device(const std::string& dev,
+                           Clock::time_point  now = Clock::now())
 {
     DeviceSnap s;
     Registry&  r = reg();
@@ -1350,11 +1359,15 @@ DeviceSnap snapshot_device(const std::string& dev)
     if (!d.has_frame) return s;
     s.have_frame = true;
     s.age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                   Clock::now() - d.last_frame).count();
+                   now - d.last_frame).count();
     if (s.age_ms < 0) s.age_ms = 0;
     const json::Value& pv = d.merged.find("print");
     s.print = pv.is_object() ? pv : json::Value(json::Object{});
-    s.busy  = printer_state_of(d.online, s.print.find("gcode_state").as_string()) == "busy";
+    // Busy holds through a drop; idle has to be reported on this connection.
+    const std::string state =
+        printer_state_of(true, s.print.find("gcode_state").as_string());
+    s.busy = state == "busy";
+    s.idle = state == "idle" && d.online && d.state_seq == d.conn_seq;
     return s;
 }
 
@@ -1938,7 +1951,7 @@ bool build_print_params(const SubmitCommand& sc, Agent* a, BBL::PrintParams* p,
 int run_print_job(Agent* a, const BBL::PrintParams& p)
 {
     BBL::OnUpdateStatusFn ub = [](int, int, std::string) {};
-    // An upload can take minutes: stop if the printer is taken meanwhile.
+    // An upload can take minutes: stop unless the printer is still known to be free.
     BBL::WasCancelledFn   cb = [dev = p.dev_id] { return !ready_for_print(dev); };
     using CPM = obn::config::CloudPrintMode;
     const CPM mode = obn::config::current().cloud_print;
@@ -3014,10 +3027,10 @@ bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
     return true;
 }
 
-bool ready_for_print(const std::string& dev_id)
+bool ready_for_print(const std::string& dev_id, Clock::time_point now)
 {
-    const DeviceSnap s = snapshot_device(dev_id);
-    return s.have_frame && s.age_ms <= kFreshFrameMs.count() && !s.busy;
+    const DeviceSnap s = snapshot_device(dev_id, now);
+    return s.idle && s.age_ms <= kReadyFrameMs.count();
 }
 
 void free_v1(char* response_utf8)

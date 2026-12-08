@@ -383,6 +383,8 @@ public:
         { return make_cloud_message_callback(); }
     BBL::GetSubscribeFailureFn test_cloud_subscribe_failure_callback()
         { return make_cloud_subscribe_failure_callback(); }
+    std::function<void(int, int, std::string)> test_cloud_connected_callback()
+        { return make_cloud_connected_callback(); }
 #endif
     int  disconnect_cloud();
     bool cloud_connected() const;
@@ -498,6 +500,7 @@ public:
 private:
     BBL::OnMessageFn           make_cloud_message_callback();
     BBL::GetSubscribeFailureFn make_cloud_subscribe_failure_callback();
+    std::function<void(int, int, std::string)> make_cloud_connected_callback();
 
     // Scans an incoming MQTT report frame (LAN or cloud) for a
     // security.app_cert_install success response and installs the returned
