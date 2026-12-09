@@ -1411,6 +1411,43 @@ static void test_rescue_claim()
     CHECK(rescued.find("\"PB-3\"") != std::string::npos);
     CHECK(refused("PB-3").empty()); // once
 
+    // A refused print whose resend was held back never starts: the next
+    // IDLE frees the printer, and that print is never sent again (#407).
+    auto submit = [&](const std::string& key, const char* tag) {
+        return call(client_op(
+            "command.submit",
+            ",\"params\":{\"submission_scope\":\"" + scope +
+                "\",\"idempotency_key\":\"" + key + "\",\"command\":" +
+                print_cmd(kDevR, "C:/none.gcode", std::string(64, '0'), tag) + "}"));
+    };
+    frame("FINISH"); // releases PB-3's lane
+    send("stage3-rescue-key-04", "PB-4");
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-04");
+    obn::queue::note_disconnected(kDevR); // not known to be idle
+    CHECK(refused("PB-4").empty());
+    frame("IDLE");
+    CHECK(refused("PB-4").empty()); // never sent again
+    send("stage3-rescue-key-05", "PB-5"); // printer free again
+
+    // A resend that went out keeps the lane through the pre-start IDLE,
+    // even if a later refusal is held back while it is under way.
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-05");
+    CHECK(!refused("PB-5").empty());
+    obn::queue::note_disconnected(kDevR);
+    CHECK(refused("PB-5").empty());
+    frame("IDLE");
+    CHECK(err_code(submit("stage3-rescue-key-06", "PB-6")) == "busy");
+
+    // Held back after the claim, right before the send: same release.
+    frame("FINISH");
+    send("stage3-rescue-key-07", "PB-7");
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-07");
+    CHECK(obn::queue::claim_rescue(kDevR, "PB-7"));
+    obn::queue::rescue_skipped(kDevR, "PB-7", /*claimed=*/true);
+    frame("IDLE");
+    CHECK(!obn::queue::claim_rescue(kDevR, "PB-7"));
+    send("stage3-rescue-key-08", "PB-8");
+
     obn::queue::test_clear_command_session();
     obn::queue::test_set_dispatch_enabled(true);
     fs::remove_all(cdir, ec);

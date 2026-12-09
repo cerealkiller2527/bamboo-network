@@ -36,6 +36,13 @@ bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
                   std::chrono::steady_clock::time_point now =
                       std::chrono::steady_clock::now());
 
+// A refused print of ours was not re-sent because its printer was not
+// known to be idle. `claimed` says whether claim_rescue had already
+// taken it. The printer's next IDLE frame then frees its lane, and the
+// print is never re-sent after that.
+void rescue_skipped(const std::string& dev_id, const std::string& subtask_name,
+                    bool claimed);
+
 // Known to be idle, from a fresh frame on a live connection: a print may
 // (still) be started there. Offline, unknown or stale is a no.
 bool ready_for_print(const std::string& dev_id,
