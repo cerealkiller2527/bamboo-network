@@ -24,6 +24,7 @@
 #include "obn/log.hpp"
 #include "obn/mqtt_seq.hpp"
 #include "obn/print_params_ftp_prefs.hpp"
+#include "obn/queue_api.hpp"
 #include "obn/tunnel_upload.hpp"
 
 #include <algorithm>
@@ -614,6 +615,7 @@ int Agent::run_local_print_job(const BBL::PrintParams&   params,
     cover_cache::stage_from_3mf(params.dev_id, cover_name, params.filename,
                                 params.plate_index);
 
+    obn::queue::note_lan_print_sent(params.dev_id); // may reach it even if this fails
     int pub = send_message(params.dev_id, json, /*qos=*/0);
     if (pub != 0) {
         OBN_ERROR("local_print: publish project_file failed rc=%d", pub);

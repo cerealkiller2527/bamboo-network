@@ -1611,6 +1611,7 @@ std::string Agent::refused_print_to_resend(const std::string& dev_id,
                                                                : std::string();
     };
     const std::string task_id = text("task_id");
+    const std::string name    = text("subtask_name");
 
     // Same fresh-idle check as a normal start: another print may have
     // taken the printer since ours was sent. Unknown is a no. A blocked
@@ -1618,12 +1619,13 @@ std::string Agent::refused_print_to_resend(const std::string& dev_id,
     if (!obn::queue::ready_for_print(dev_id)) {
         OBN_WARN("rescue_cloud_project_file dev=%s task=%s: printer not known to be idle, not re-sending",
                  dev_id.c_str(), task_id.c_str());
+        obn::queue::rescue_skipped(dev_id, task_id, /*claimed=*/false);
         return "";
     }
 
     // Anyone's refused print on this printer shows up here. Only our own is
     // ours to send again, and only once.
-    if (!obn::queue::claim_rescue(dev_id, text("subtask_name"))) {
+    if (!obn::queue::claim_rescue(dev_id, name)) {
         OBN_WARN("rescue_cloud_project_file dev=%s task=%s: not a print we just sent, left alone",
                  dev_id.c_str(), task_id.c_str());
         return "";
@@ -1657,6 +1659,10 @@ void Agent::rescue_cloud_project_file(const std::string& dev_id,
         if (!obn::queue::ready_for_print(dev_id_copy)) {
             OBN_WARN("rescue_cloud_project_file dev=%s: printer not known to be idle, not re-sending",
                      dev_id_copy.c_str());
+            const auto root = obn::json::parse(req_json);
+            obn::queue::rescue_skipped(
+                dev_id_copy, root->find("print").find("task_id").as_string(),
+                /*claimed=*/true);
             return;
         }
         int rc = send_message(dev_id_copy, req_json, /*qos=*/0);
