@@ -1619,7 +1619,7 @@ std::string Agent::refused_print_to_resend(const std::string& dev_id,
     if (!obn::queue::ready_for_print(dev_id)) {
         OBN_WARN("rescue_cloud_project_file dev=%s task=%s: printer not known to be idle, not re-sending",
                  dev_id.c_str(), task_id.c_str());
-        obn::queue::rescue_skipped(dev_id, name, /*claimed=*/false);
+        obn::queue::rescue_skipped(dev_id, task_id, /*claimed=*/false);
         return "";
     }
 
@@ -1661,7 +1661,7 @@ void Agent::rescue_cloud_project_file(const std::string& dev_id,
                      dev_id_copy.c_str());
             const auto root = obn::json::parse(req_json);
             obn::queue::rescue_skipped(
-                dev_id_copy, root->find("print").find("subtask_name").as_string(),
+                dev_id_copy, root->find("print").find("task_id").as_string(),
                 /*claimed=*/true);
             return;
         }

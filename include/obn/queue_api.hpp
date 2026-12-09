@@ -36,12 +36,21 @@ bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
                   std::chrono::steady_clock::time_point now =
                       std::chrono::steady_clock::now());
 
-// A refused print of ours was not re-sent because its printer was not
-// known to be idle. `claimed` says whether claim_rescue had already
-// taken it. The printer's next IDLE frame then frees its lane, and the
-// print is never re-sent after that.
-void rescue_skipped(const std::string& dev_id, const std::string& subtask_name,
-                    bool claimed);
+// A refused print was not re-sent because its printer was not known to be
+// idle; `claimed` says whether claim_rescue had already taken it. Counts
+// only for our dispatch's own cloud task id inside the rescue window, and
+// only when no LAN copy may have reached the printer: then the printer's
+// next IDLE frame frees the lane, and that print is never re-sent.
+void rescue_skipped(const std::string& dev_id, const std::string& task_id,
+                    bool claimed,
+                    std::chrono::steady_clock::time_point now =
+                        std::chrono::steady_clock::now());
+
+// Called by the print paths on the queue worker's thread (no-op on any
+// other): a LAN project_file is about to be published, or /my/task gave
+// this cloud task id.
+void note_lan_print_sent(const std::string& dev_id);
+void note_cloud_task(const std::string& dev_id, const std::string& task_id);
 
 // Known to be idle, from a fresh frame on a live connection: a print may
 // (still) be started there. Offline, unknown or stale is a no.

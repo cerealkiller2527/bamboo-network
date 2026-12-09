@@ -42,6 +42,7 @@
 #include "obn/http_client.hpp"
 #include "obn/json_lite.hpp"
 #include "obn/log.hpp"
+#include "obn/queue_api.hpp"
 #include "obn/print_job.hpp"
 #include "obn/print_params_ftp_prefs.hpp"
 
@@ -1129,6 +1130,7 @@ int Agent::run_cloud_print_job(const BBL::PrintParams& p,
     if (int rc = create_task(api, cloud_region(), token, uid, task_body,
                              printer_secured, &task_id, update_fn);
         rc != 0) return rc;
+    obn::queue::note_cloud_task(p.dev_id, task_id); // before the printer can refuse it
 
 
     print_job::emit_finished_countdown(update_fn, cancel_fn);

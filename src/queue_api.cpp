@@ -70,7 +70,6 @@ struct LaneEntry {
     std::string key;       // owning idempotency key
     bool        dispatched = false; // may_have_been_sent durably recorded
     bool        confirmed  = false; // SDK returned print dispatch success
-    bool        resend_skipped = false; // refused, and our resend held back
 };
 // Stage-3 job correlation evidence (docs/queue-api-v1-stage3 README
 // "Job lifecycle and evidence"): what this receipt's job looked like in
@@ -101,7 +100,11 @@ struct SentPrint {
     std::string       tag;
     std::string       key;
     Clock::time_point at;
-    bool              claimed = false; // resend taken, once
+    std::thread::id   sender;  // the worker sending it, until it returns
+    std::string       task_id; // cloud task id, once /my/task gave one
+    bool              lan_sent = false; // a LAN project_file may have reached it
+    bool              claimed  = false; // resend taken, once
+    bool              resend_skipped = false; // its refusal was not re-sent
 };
 constexpr std::chrono::minutes kRescueWindow{5};
 std::map<std::string, SentPrint> g_sent_prints; // device_id -> print
@@ -1005,18 +1008,20 @@ void ingest_frame(const std::string& dev_id, const std::string& json_text)
             // no job seen yet keeps the lane through the upload window:
             // IDLE there is the pre-start frame, not jobless evidence
             // (contract: one lane until the correlated job is terminal).
-            // A refused job whose resend was held back never starts:
-            // IDLE releases it, and drops the rescue so it is never sent.
+            // Our refused cloud copy, the only send, not re-sent: it never
+            // starts, so IDLE releases it and drops the rescue for good.
             // shortcut: a confirmed job the printer never runs keeps the
             // lane until restart; revisit with task_id queue evidence.
             bool release = terminal;
             if (!release && gcode == "IDLE" && lit->second.dispatched)
                 release = !lit->second.confirmed || saw_job;
-            if (!release && gcode == "IDLE" && lit->second.resend_skipped) {
+            if (!release && gcode == "IDLE" && lit->second.confirmed) {
                 const auto sit = g_sent_prints.find(dev_id);
-                if (sit != g_sent_prints.end() && sit->second.key == lit->second.key)
+                if (sit != g_sent_prints.end() && sit->second.key == lit->second.key &&
+                    sit->second.resend_skipped) {
                     g_sent_prints.erase(sit);
-                release = true;
+                    release = true;
+                }
             }
             if (release) g_print_lanes.erase(lit);
         }
@@ -2495,10 +2500,17 @@ void worker_print(std::string key, SubmitCommand sc, std::string epoch)
         // here the printer's frames describe this receipt's job.
         g_job_evidence[key] = JobEvidence{sc.device_id, rec_str(rec, "jid"),
                                           "", "", "", "", 0};
-        g_sent_prints[sc.device_id] = SentPrint{sc.task_tag, key, Clock::now()};
+        g_sent_prints[sc.device_id] =
+            SentPrint{sc.task_tag, key, Clock::now(), std::this_thread::get_id()};
     }
 
     const int rc = run_print_job(a, p);
+    {
+        std::lock_guard<std::mutex> lk(g_submit_mu);
+        auto it = g_sent_prints.find(sc.device_id);
+        if (it != g_sent_prints.end() && it->second.key == key)
+            it->second.sender = std::thread::id();
+    }
     if (rc == BAMBU_NETWORK_SUCCESS) {
         json::Object patch;
         patch["state"]    = json::Value("succeeded");
@@ -3034,26 +3046,44 @@ bool claim_rescue(const std::string& dev_id, const std::string& subtask_name,
     if (it == g_sent_prints.end() || it->second.tag != subtask_name ||
         it->second.claimed || now - it->second.at > kRescueWindow)
         return false;
-    it->second.claimed = true;
-    // The resend may go out now: the lane waits for the job again.
-    const auto lit = g_print_lanes.find(dev_id);
-    if (lit != g_print_lanes.end() && lit->second.key == it->second.key)
-        lit->second.resend_skipped = false;
+    it->second.claimed        = true;
+    it->second.resend_skipped = false; // the resend may go out now
     return true;
 }
 
-void rescue_skipped(const std::string& dev_id, const std::string& subtask_name,
-                    bool claimed)
+void rescue_skipped(const std::string& dev_id, const std::string& task_id,
+                    bool claimed, Clock::time_point now)
 {
     std::lock_guard<std::mutex> lk(g_submit_mu);
     const auto it = g_sent_prints.find(dev_id);
-    if (it == g_sent_prints.end() || it->second.tag != subtask_name ||
-        it->second.claimed != claimed)
+    if (it == g_sent_prints.end() || it->second.claimed != claimed ||
+        it->second.lan_sent || it->second.task_id.empty() ||
+        it->second.task_id == "0" || it->second.task_id != task_id ||
+        now - it->second.at > kRescueWindow)
         return;
-    const auto lit = g_print_lanes.find(dev_id);
-    if (lit != g_print_lanes.end() && lit->second.key == it->second.key &&
-        lit->second.confirmed)
-        lit->second.resend_skipped = true;
+    it->second.resend_skipped = true;
+}
+
+// The print this thread is sending to dev_id, or nullptr (a Studio print,
+// or another worker's). g_submit_mu held.
+SentPrint* own_sent_print_locked(const std::string& dev_id)
+{
+    const auto it = g_sent_prints.find(dev_id);
+    if (it == g_sent_prints.end() || it->second.sender != std::this_thread::get_id())
+        return nullptr;
+    return &it->second;
+}
+
+void note_lan_print_sent(const std::string& dev_id)
+{
+    std::lock_guard<std::mutex> lk(g_submit_mu);
+    if (SentPrint* s = own_sent_print_locked(dev_id)) s->lan_sent = true;
+}
+
+void note_cloud_task(const std::string& dev_id, const std::string& task_id)
+{
+    std::lock_guard<std::mutex> lk(g_submit_mu);
+    if (SentPrint* s = own_sent_print_locked(dev_id)) s->task_id = task_id;
 }
 
 bool ready_for_print(const std::string& dev_id, Clock::time_point now)
@@ -3113,7 +3143,8 @@ void test_mark_dispatched(const std::string& device_id, const std::string& key)
     it->second.confirmed  = true;
     g_job_evidence[key] = JobEvidence{device_id, rec_str(rec, "jid"),
                                       "", "", "", "", 0};
-    g_sent_prints[device_id] = SentPrint{rec_str(rec, "tag"), key, Clock::now()};
+    g_sent_prints[device_id] =
+        SentPrint{rec_str(rec, "tag"), key, Clock::now(), std::this_thread::get_id()};
 }
 
 // Mapping builders without a live Agent: parse a full print command

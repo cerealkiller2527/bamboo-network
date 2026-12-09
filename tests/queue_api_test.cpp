@@ -1411,8 +1411,9 @@ static void test_rescue_claim()
     CHECK(rescued.find("\"PB-3\"") != std::string::npos);
     CHECK(refused("PB-3").empty()); // once
 
-    // A refused print whose resend was held back never starts: the next
-    // IDLE frees the printer, and that print is never sent again (#407).
+    // Our refused cloud copy, the only send, whose resend was held back
+    // never starts: the next IDLE frees the printer, and that print is
+    // never sent again (#407).
     auto submit = [&](const std::string& key, const char* tag) {
         return call(client_op(
             "command.submit",
@@ -1420,9 +1421,18 @@ static void test_rescue_claim()
                 "\",\"idempotency_key\":\"" + key + "\",\"command\":" +
                 print_cmd(kDevR, "C:/none.gcode", std::string(64, '0'), tag) + "}"));
     };
+    auto dispatched = [&](const std::string& key, const char* tag) {
+        send(key, tag);
+        obn::queue::test_mark_dispatched(kDevR, key);
+        obn::queue::note_cloud_task(kDevR, "9"); // /my/task's id, as refused() reports it
+    };
+    int  tries = 0;
+    auto held  = [&]() { // the next start to this printer is refused
+        return err_code(submit("stage3-rescue-held-" + std::to_string(++tries), "PB-H")) ==
+               "busy";
+    };
     frame("FINISH"); // releases PB-3's lane
-    send("stage3-rescue-key-04", "PB-4");
-    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-04");
+    dispatched("stage3-rescue-key-04", "PB-4");
     obn::queue::note_disconnected(kDevR); // not known to be idle
     CHECK(refused("PB-4").empty());
     frame("IDLE");
@@ -1432,21 +1442,49 @@ static void test_rescue_claim()
     // A resend that went out keeps the lane through the pre-start IDLE,
     // even if a later refusal is held back while it is under way.
     obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-05");
+    obn::queue::note_cloud_task(kDevR, "9");
     CHECK(!refused("PB-5").empty());
     obn::queue::note_disconnected(kDevR);
     CHECK(refused("PB-5").empty());
     frame("IDLE");
-    CHECK(err_code(submit("stage3-rescue-key-06", "PB-6")) == "busy");
+    CHECK(held());
 
     // Held back after the claim, right before the send: same release.
     frame("FINISH");
-    send("stage3-rescue-key-07", "PB-7");
-    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-07");
+    dispatched("stage3-rescue-key-07", "PB-7");
     CHECK(obn::queue::claim_rescue(kDevR, "PB-7"));
-    obn::queue::rescue_skipped(kDevR, "PB-7", /*claimed=*/true);
+    obn::queue::rescue_skipped(kDevR, "9", /*claimed=*/true);
     frame("IDLE");
     CHECK(!obn::queue::claim_rescue(kDevR, "PB-7"));
     send("stage3-rescue-key-08", "PB-8");
+
+    // A LAN copy that may have reached the printer can still start from
+    // its pre-start IDLE: the refused cloud copy keeps the lane held.
+    obn::queue::test_mark_dispatched(kDevR, "stage3-rescue-key-08");
+    obn::queue::note_lan_print_sent(kDevR);
+    obn::queue::note_cloud_task(kDevR, "9");
+    obn::queue::note_disconnected(kDevR);
+    CHECK(refused("PB-8").empty());
+    frame("IDLE");
+    CHECK(held());
+
+    // A lab mate's refused print with our name is not ours: lane held.
+    frame("FINISH");
+    dispatched("stage3-rescue-key-09", "PB-9");
+    obn::queue::note_disconnected(kDevR);
+    CHECK(obn::Agent::refused_print_to_resend(kDevR,
+        "{\"print\":{\"command\":\"project_file\",\"err_code\":84033543,"
+        "\"task_id\":\"77\",\"subtask_name\":\"PB-9\"}}").empty());
+    frame("IDLE");
+    CHECK(held());
+
+    // Too late to be the refusal of our send: lane held.
+    frame("FINISH");
+    dispatched("stage3-rescue-key-10", "PB-10");
+    obn::queue::rescue_skipped(kDevR, "9", /*claimed=*/false,
+                               std::chrono::steady_clock::now() + std::chrono::minutes(6));
+    frame("IDLE");
+    CHECK(held());
 
     obn::queue::test_clear_command_session();
     obn::queue::test_set_dispatch_enabled(true);
